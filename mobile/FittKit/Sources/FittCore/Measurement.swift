@@ -41,8 +41,8 @@ public enum UnitConversion {
 
     /// For showing a stored weight to an imperial user. One decimal place is enough
     /// that a whole number of pounds typed earlier comes back as the same number.
-    public static func pounds(kilograms: Decimal) -> Decimal {
-        (kilograms / kilogramsPerPound).rounded(scale: 1)
+    public static func pounds(kilograms: Decimal, scale: Int = 1) -> Decimal {
+        (kilograms / kilogramsPerPound).rounded(scale: scale)
     }
 }
 

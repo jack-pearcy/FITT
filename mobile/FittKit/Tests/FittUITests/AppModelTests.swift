@@ -2686,6 +2686,87 @@ struct AppModelTests {
         #expect(model.goals == nil)
     }
 
+    // MARK: Adjustable Automatic
+
+    private let adjustedGoals = #"{"goalDirection":"BULK","targetWeightKg":null,"timelineWeeks":null,"calorieGoalMode":"AUTO","calorieGoal":3200,"maintenanceKcal":2900,"maintenanceIsUserSet":true,"adjustmentKcal":300,"weeklyRateKg":0.27,"weeklyRatePercent":0.34,"rateWarning":null}"#
+
+    private func postedBody(_ server: StubServer, after count: Int) throws -> [String: Any] {
+        let post = try #require(server.requests.dropFirst(count).first { $0.method == "POST" })
+        return try #require(try JSONSerialization.jsonObject(with: post.body) as? [String: Any])
+    }
+
+    @Test("changing only the direction sends back the maintenance and adjustment already set")
+    func updateKeepsCalorieInputs() async throws {
+        let server = StubServer()
+        let model = await signedInModel(server, biometrics: true, goals: true)
+        let body = adjustedGoals
+        server.respond { request in request.method == "POST" ? StubResponse(status: 204) : .json(200, body) }
+        await model.loadGoals()
+        let goals = try #require(model.goals)
+        var draft = GoalsDraft(goals: goals, units: .metric)
+        draft.direction = .cut
+        let before = server.requests.count
+
+        #expect(await model.updateGoals(draft))
+
+        let sent = try postedBody(server, after: before)
+        #expect(sent["goalDirection"] as? String == "CUT")
+        #expect(sent["maintenanceOverrideKcal"] as? Int == 2900)
+        #expect(sent["adjustmentKcal"] as? Int == 300)
+        #expect(sent["maintenanceKcal"] == nil)
+    }
+
+    @Test("emptying both rows clears them on the server")
+    func updateClearsCalorieInputs() async throws {
+        let server = StubServer()
+        let model = await signedInModel(server, biometrics: true, goals: true)
+        let body = adjustedGoals
+        server.respond { request in request.method == "POST" ? StubResponse(status: 204) : .json(200, body) }
+        await model.loadGoals()
+        var draft = GoalsDraft(goals: try #require(model.goals), units: .metric)
+        draft.maintenance = ""
+        draft.adjustment = ""
+        let before = server.requests.count
+
+        #expect(await model.updateGoals(draft))
+
+        let sent = try postedBody(server, after: before)
+        #expect(sent["maintenanceOverrideKcal"] == nil)
+        #expect(sent["adjustmentKcal"] == nil)
+    }
+
+    @Test("a goal the server finds out of range shows under Adjust by")
+    func updateAdjustmentRejected() async {
+        let server = StubServer()
+        let model = await signedInModel(server, biometrics: true, goals: true)
+        server.respond { _ in
+            .json(400, #"{"status":400,"detail":"Validation failed","properties":{"errors":{"adjustmentKcal":"Maintenance plus adjustment must be between 500 and 10000"}}}"#)
+        }
+        var draft = GoalsDraft()
+        draft.direction = .cut
+        draft.maintenance = "1200"
+        draft.adjustment = "-1000"
+
+        #expect(!(await model.updateGoals(draft)))
+        #expect(model.fieldErrors == ["adjustmentKcal": "Maintenance plus adjustment must be between 500 and 10000"])
+    }
+
+    @Test("the read-back rate and warning reach the account summary")
+    func loadsRateAndWarning() async throws {
+        let server = StubServer()
+        let model = await signedInModel(server, biometrics: true, goals: true)
+        let body = adjustedGoals
+            .replacingOccurrences(of: #""rateWarning":null"#, with: #""rateWarning":"LOSS_TOO_FAST""#)
+        server.respond { _ in .json(200, body) }
+
+        await model.loadGoals()
+
+        let goals = try #require(model.goals)
+        #expect(goals.weeklyRateKg == Decimal(string: "0.27"))
+        #expect(goals.warning == .lossTooFast)
+        #expect(goals.userMaintenanceKcal == 2900)
+    }
+
     // MARK: Units
 
     /// A signed-in, onboarded model whose saved units are imperial.

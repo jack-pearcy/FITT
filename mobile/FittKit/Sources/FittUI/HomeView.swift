@@ -434,6 +434,25 @@ private struct AccountView: View {
                             }
                             LabeledContent("Calorie goal", value: goals.calorieGoalMode == .auto ? "Automatic" : "Manual")
                         }
+                        if let maintenance = goals.maintenanceKcal {
+                            LabeledContent("Maintenance", value: "\(maintenance.formatted()) \(goals.maintenanceIsUserSet == true ? "(yours)" : "(estimate)")")
+                                .accessibilityIdentifier("maintenanceSummary")
+                        }
+                        if goals.calorieGoalMode == .auto, let adjustment = goals.adjustmentKcal {
+                            LabeledContent("Adjust by", value: "\(adjustment > 0 ? "+" : "")\(adjustment.formatted()) a day")
+                                .accessibilityIdentifier("adjustmentSummary")
+                        }
+                        if let rate = goals.weeklyRateKg {
+                            Text(WeeklyRate.text(kilograms: rate, percent: goals.weeklyRatePercent, units: model.units))
+                                .foregroundStyle(Theme.textSecondary)
+                                .accessibilityIdentifier("weeklyRate")
+                        }
+                        if let warning = goals.warning {
+                            Label(warning.message, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(Theme.negative)
+                                .accessibilityLabel("Warning: \(warning.message)")
+                                .accessibilityIdentifier("rateWarning")
+                        }
                         NavigationLink("Change Goals") {
                             EditGoalsView(goals: goals)
                         }
