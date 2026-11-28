@@ -53,6 +53,10 @@ private struct ActiveBadge: View {
 private struct NextLiftCard: View {
     let next: NextLift
     let day: WorkoutPlanDay
+    /// One-based position of `day` in the rotation: the rotation's own, or the picked day's.
+    let dayNumber: Int
+    /// True when the user picked this day in place of the rotation's.
+    var picked = false
 
     private var setCount: Int { day.exercises.reduce(0) { $0 + $1.sets } }
 
@@ -60,7 +64,7 @@ private struct NextLiftCard: View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 HStack {
-                    Text("Next up").sectionLabel()
+                    Text(picked ? "Your pick" : "Next up").sectionLabel()
                     Spacer()
                     if next.deload {
                         Text("Deload")
@@ -83,10 +87,10 @@ private struct NextLiftCard: View {
 
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 ProgressBar(fraction: next.daysInRotation > 0
-                    ? Double(next.dayNumber) / Double(next.daysInRotation)
+                    ? Double(dayNumber) / Double(next.daysInRotation)
                     : 0)
                 HStack {
-                    Text("Day \(next.dayNumber) of \(next.daysInRotation)").ticking()
+                    Text("Day \(dayNumber) of \(next.daysInRotation)").ticking()
                     Spacer()
                     Text("Week \(next.weekInCycle)").ticking()
                 }
@@ -100,7 +104,7 @@ private struct NextLiftCard: View {
         }
         .card()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Next up: \(day.dayLabel), \(next.planName ?? ""). Day \(next.dayNumber) of \(next.daysInRotation), week \(next.weekInCycle)\(next.deload ? ", deload" : "")")
+        .accessibilityLabel("\(picked ? "Your pick" : "Next up"): \(day.dayLabel), \(next.planName ?? ""). Day \(dayNumber) of \(next.daysInRotation), week \(next.weekInCycle)\(next.deload ? ", deload" : "")")
         .accessibilityIdentifier("nextLift")
     }
 }
@@ -130,6 +134,8 @@ struct TodayView: View {
     /// False until the first check for an unfinished session has come back, so
     /// the Start button is not offered over a workout that is already running.
     @State private var checkedForSession = false
+    /// A day the user picked, from 0 in the plan's day order. Nil follows the rotation.
+    @State private var pickedDay: Int?
 
     var body: some View {
         NavigationStack {
@@ -160,20 +166,45 @@ struct TodayView: View {
         // answer itself is asked for, not the lack of an error.
         checkedForSession = await model.loadActiveSession()
         await model.loadNextLift()
+        await model.loadPlansForPicker()
+    }
+
+    /// Starts a workout with no plan, for a session the plan does not cover.
+    private var emptyStartButton: some View {
+        Button("Start Empty Workout") {
+            Task { await model.startEmptyWorkout() }
+        }
+        .secondaryAction()
+        .disabled(model.isWorking)
+        .accessibilityHint("Starts a workout with no exercises. Add them as you go.")
+        .accessibilityIdentifier("startEmptyWorkout")
+    }
+
+    /// The day the Start button trains: the picked day, else the rotation's.
+    private func shownDay(_ next: NextLift, rotationDay: WorkoutPlanDay) -> (day: WorkoutPlanDay, number: Int) {
+        let days = model.activePlanDays
+        if let pickedDay, days.indices.contains(pickedDay) {
+            return (days[pickedDay], pickedDay + 1)
+        }
+        return (rotationDay, next.dayNumber)
     }
 
     @ViewBuilder
     private func content(_ next: NextLift) -> some View {
         if !next.hasActivePlan {
-            ContentUnavailableView(
-                "No active plan",
-                systemImage: "list.bullet.clipboard",
-                description: Text("Choose a plan in the Plans tab to see what to train.")
-            )
-        } else if let day = next.day {
+            ContentUnavailableView {
+                Label("No active plan", systemImage: "list.bullet.clipboard")
+            } description: {
+                Text("Choose a plan in the Plans tab to see what to train, or start an empty workout.")
+            } actions: {
+                emptyStartButton
+            }
+        } else if let rotationDay = next.day {
+            let shown = shownDay(next, rotationDay: rotationDay)
+            let day = shown.day
             ThemedList {
                 Section {
-                    NextLiftCard(next: next, day: day)
+                    NextLiftCard(next: next, day: day, dayNumber: shown.number, picked: pickedDay != nil)
                         .bareRow()
                 } footer: {
                     if next.alreadyTrainedToday {
@@ -192,9 +223,27 @@ struct TodayView: View {
                     }
                 }
 
+                if model.activePlanDays.count > 1 {
+                    Section {
+                        Picker("Day to train", selection: $pickedDay) {
+                            Text("Next in rotation").tag(nil as Int?)
+                            ForEach(Array(model.activePlanDays.enumerated()), id: \.element.id) { index, planDay in
+                                Text(planDay.dayLabel).tag(Optional(index))
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .quietValue()
+                        .disabled(model.isWorking)
+                        .accessibilityIdentifier("dayPicker")
+                        FieldError(field: "planDayIndex")
+                    } footer: {
+                        Text("Train another day of the plan today. The rotation moves on from the day you train.")
+                    }
+                }
+
                 Section {
                     Button {
-                        Task { await model.startWorkout() }
+                        Task { await model.startWorkout(dayIndex: pickedDay) }
                     } label: {
                         HStack(spacing: Theme.Space.s) {
                             Text("Start Workout")
@@ -207,6 +256,9 @@ struct TodayView: View {
                     .disabled(model.isWorking || day.exercises.isEmpty)
                     .accessibilityIdentifier("startWorkout")
                     .bareRow()
+                    emptyStartButton
+                        .frame(maxWidth: .infinity)
+                        .bareRow()
                 } footer: {
                     if let message = model.errorMessage {
                         Text(message)
@@ -217,6 +269,9 @@ struct TodayView: View {
             }
             // The next day slides its numbers over when a workout is finished.
             .motion(value: next)
+            .motion(value: pickedDay)
+            // A finished workout moves the rotation on, so an earlier pick is spent.
+            .onChange(of: next) { pickedDay = nil }
             .refreshable { await load() }
         } else {
             ContentUnavailableView(
