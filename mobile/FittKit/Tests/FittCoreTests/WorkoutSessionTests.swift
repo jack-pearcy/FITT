@@ -124,13 +124,48 @@ struct WorkoutSessionTests {
         }
     }
 
+    @Test("a stamped set encodes its id lower-case and the tap time; an unstamped one leaves both out")
+    func encodesStampedSet() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let id = try #require(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF"))
+        let set = LoggedSet(reps: 8, weight: 100)
+
+        #expect(String(decoding: try encoder.encode(set), as: UTF8.self) == #"{"reps":8,"weight":100}"#)
+        let stamped = set.stamped(clientId: id, performedAt: Date(timeIntervalSince1970: 1_794_806_432))
+        #expect(String(decoding: try encoder.encode(stamped), as: UTF8.self)
+                == #"{"clientId":"6f9619ff-8b86-d011-b42d-00c04fc964ff","performedAt":"2026-11-16T05:20:32Z","reps":8,"weight":100}"#)
+    }
+
+    @Test("an exercise added to a workout carries its id")
+    func encodesEntryId() throws {
+        let id = try #require(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF"))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(String(decoding: try encoder.encode(NewExerciseEntry(exerciseId: 4, clientId: id)), as: UTF8.self)
+                == #"{"clientId":"6f9619ff-8b86-d011-b42d-00c04fc964ff","exerciseId":4}"#)
+    }
+
+    @Test("a set from an older server, with no id or time, still reads; a newer one reads both")
+    func decodesSetIdAndTime() throws {
+        let older = try JSONDecoder().decode(SetEntry.self, from: Data(#"{"id":1,"setNumber":1,"reps":8,"weight":100,"rpe":null,"completed":true}"#.utf8))
+        #expect(older.clientId == nil)
+        #expect(older.performedDate == nil)
+        let newer = try JSONDecoder().decode(SetEntry.self, from: Data(#"{"id":1,"setNumber":1,"reps":8,"weight":100,"rpe":null,"completed":true,"clientId":"6f9619ff-8b86-d011-b42d-00c04fc964ff","performedAt":"2026-11-16T05:20:32.742695Z"}"#.utf8))
+        #expect(newer.clientId == "6f9619ff-8b86-d011-b42d-00c04fc964ff")
+        let performed = try #require(newer.performedDate)
+        #expect(abs(performed.timeIntervalSince1970 - 1_794_806_432.742695) < 0.001)
+    }
+
     @Test("a new session encodes its start time and plan")
     func encodesNewSession() throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let body = NewWorkoutSession(startedAt: Date(timeIntervalSince1970: 1_794_806_432), planId: 5)
+        let id = try #require(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF"))
+        let body = NewWorkoutSession(startedAt: Date(timeIntervalSince1970: 1_794_806_432), planId: 5, clientId: id)
 
-        #expect(String(decoding: try encoder.encode(body), as: UTF8.self) == #"{"planId":5,"startedAt":"2026-11-16T05:20:32Z"}"#)
+        // The id goes lower-case, as the server compares it.
+        #expect(String(decoding: try encoder.encode(body), as: UTF8.self) == #"{"clientId":"6f9619ff-8b86-d011-b42d-00c04fc964ff","planId":5,"startedAt":"2026-11-16T05:20:32Z"}"#)
     }
 
     // MARK: Set draft
