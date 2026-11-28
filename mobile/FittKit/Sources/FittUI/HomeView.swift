@@ -435,11 +435,11 @@ private struct AccountView: View {
                             LabeledContent("Calorie goal", value: goals.calorieGoalMode == .auto ? "Automatic" : "Manual")
                         }
                         if let maintenance = goals.maintenanceKcal {
-                            LabeledContent("Maintenance", value: "\(maintenance) \(goals.maintenanceIsUserSet == true ? "(yours)" : "(estimate)")")
+                            LabeledContent("Maintenance", value: "\(maintenance.formatted()) \(goals.maintenanceIsUserSet == true ? "(yours)" : "(estimate)")")
                                 .accessibilityIdentifier("maintenanceSummary")
                         }
                         if goals.calorieGoalMode == .auto, let adjustment = goals.adjustmentKcal {
-                            LabeledContent("Adjust by", value: "\(adjustment > 0 ? "+" : "")\(adjustment) a day")
+                            LabeledContent("Adjust by", value: "\(adjustment > 0 ? "+" : "")\(adjustment.formatted()) a day")
                                 .accessibilityIdentifier("adjustmentSummary")
                         }
                         if let rate = goals.weeklyRateKg {

@@ -205,8 +205,9 @@ public struct GoalsDraft: Equatable, Sendable {
         var maintenanceKcal: Int?
         let maintenanceText = maintenance.trimmingCharacters(in: .whitespaces)
         if !maintenanceText.isEmpty {
-            maintenanceKcal = Int(maintenanceText)
-            if maintenanceKcal == nil || !Self.maintenance.contains(maintenanceKcal!) {
+            if let typed = Int(maintenanceText), Self.maintenance.contains(typed) {
+                maintenanceKcal = typed
+            } else {
                 problems["maintenanceOverrideKcal"] = "Enter between 1000 and 8000 calories"
             }
         }
@@ -216,8 +217,9 @@ public struct GoalsDraft: Equatable, Sendable {
         let adjustmentText = adjustment.trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "\u{2212}", with: "-")
         if mode == .auto, !adjustmentText.isEmpty {
-            adjustmentKcal = Int(adjustmentText)
-            if adjustmentKcal == nil || !Self.adjustment.contains(adjustmentKcal!) {
+            if let typed = Int(adjustmentText), Self.adjustment.contains(typed) {
+                adjustmentKcal = typed
+            } else {
                 problems["adjustmentKcal"] = "Enter between -1500 and 1500 calories"
             }
         }
