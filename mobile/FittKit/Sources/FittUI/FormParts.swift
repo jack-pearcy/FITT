@@ -88,6 +88,18 @@ extension View {
     }
 }
 
+extension View {
+    /// Whole numbers that can be negative: the number pad has no minus key.
+    func signedNumberEntry() -> some View {
+        #if os(iOS)
+        self.keyboardType(.numbersAndPunctuation)
+            .multilineTextAlignment(.trailing)
+        #else
+        self.multilineTextAlignment(.trailing)
+        #endif
+    }
+}
+
 /// The number pads have no return key, so without this the keyboard stays up
 /// and covers the button at the bottom of the form.
 struct KeyboardDoneButton: ToolbarContent {
