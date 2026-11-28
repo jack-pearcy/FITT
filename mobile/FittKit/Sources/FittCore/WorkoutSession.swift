@@ -126,11 +126,16 @@ public enum SessionHistory {
 /// The body of `POST /api/users/{id}/workout-sessions`.
 public struct NewWorkoutSession: Encodable, Equatable, Sendable {
     public let startedAt: String
+    /// Nil starts an empty workout, with no plan behind it.
     public let planId: Int64?
+    /// The plan day the user picked, from 0 in the plan's day order, in place
+    /// of the day the rotation points at. Left out of the body when nil.
+    public let planDayIndex: Int?
 
-    public init(startedAt: Date, planId: Int64?) {
+    public init(startedAt: Date, planId: Int64?, planDayIndex: Int? = nil) {
         self.startedAt = ServerInstant.format(startedAt)
         self.planId = planId
+        self.planDayIndex = planDayIndex
     }
 }
 

@@ -1432,6 +1432,181 @@ struct AppModelTests {
         #expect(sent[2]["exerciseId"] as? Int == 38)
     }
 
+    // MARK: Picked day and empty start (P18)
+
+    /// Plan 5, the active one, with Day A (bench) and Day B (squat).
+    private var twoDayPlan: String {
+        #"[{"id":5,"ownerUserId":7,"name":"Full Body","daysPerWeek":2,"splitType":"FULL_BODY","active":true,"days":[{"id":21,"orderIndex":1,"dayLabel":"Day B","exercises":[{"id":211,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(squat)}]},{"id":20,"orderIndex":0,"dayLabel":"Day A","exercises":[{"id":201,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(bench)}]}]}]"#
+    }
+
+    private func startBody(_ server: StubServer, after count: Int) throws -> [String: Any] {
+        let start = try #require(server.requests.dropFirst(count).first { $0.method == "POST" && $0.path.hasSuffix("/workout-sessions") })
+        return try #require(try JSONSerialization.jsonObject(with: start.body) as? [String: Any])
+    }
+
+    @Test("the day picker lists the active plan's days in rotation order")
+    func pickerDays() async {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let plans = twoDayPlan
+        server.respond { _ in .json(200, plans) }
+
+        await model.loadPlansForPicker()
+
+        #expect(model.activePlanDays.map(\.dayLabel) == ["Day A", "Day B"])
+    }
+
+    @Test("a failed read of the plans leaves the picker out and shows nothing")
+    func pickerReadFails() async {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        server.respond { _ in StubResponse(status: 500) }
+
+        await model.loadPlansForPicker()
+
+        #expect(model.activePlanDays.isEmpty)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test("a picked day starts that day: its index goes to the server and its exercises are added")
+    func startPickedDay() async throws {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let plans = twoDayPlan
+        server.respond { _ in .json(200, plans) }
+        await model.loadPlansForPicker()
+        let before = server.requests.count
+        let empty = sessionJSON()
+        let withSquat = sessionJSON(entries: entryJSON(id: 30, order: 0, exercise: squat))
+        server.respond { request in
+            if request.path.hasSuffix("/open") { return StubResponse(status: 204) }
+            return request.path.hasSuffix("/entries") ? .json(200, withSquat) : .json(201, empty)
+        }
+
+        await model.startWorkout(dayIndex: 1)
+
+        let body = try startBody(server, after: before)
+        #expect(body["planId"] as? Int == 5)
+        #expect(body["planDayIndex"] as? Int == 1)
+        let entry = try #require(server.requests.dropFirst(before).first { $0.path.hasSuffix("/entries") })
+        let entryBody = try #require(try JSONSerialization.jsonObject(with: entry.body) as? [String: Any])
+        #expect(entryBody["exerciseId"] as? Int == 38)
+        #expect(model.activeSession?.orderedEntries.map(\.exercise.name) == ["Back Squat"])
+    }
+
+    @Test("with no pick the start request is the same as before")
+    func startWithoutPick() async throws {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let before = server.requests.count
+        let empty = sessionJSON()
+        server.respond { request in
+            if request.path.hasSuffix("/open") { return StubResponse(status: 204) }
+            return .json(201, empty)
+        }
+
+        await model.startWorkout()
+
+        let body = try startBody(server, after: before)
+        #expect(Set(body.keys) == ["startedAt", "planId"])
+        #expect(body["planId"] as? Int == 5)
+    }
+
+    @Test("a picked day the plan does not have starts nothing")
+    func startPickOutOfRange() async {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let plans = twoDayPlan
+        server.respond { _ in .json(200, plans) }
+        await model.loadPlansForPicker()
+        let before = server.requests.count
+
+        await model.startWorkout(dayIndex: 2)
+
+        #expect(server.requests.count == before)
+        #expect(model.activeSession == nil)
+    }
+
+    @Test("a day the server refuses is shown under the picker")
+    func startPickRefused() async {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let plans = twoDayPlan
+        server.respond { _ in .json(200, plans) }
+        await model.loadPlansForPicker()
+        server.respond { request in
+            if request.path.hasSuffix("/open") { return StubResponse(status: 204) }
+            return .json(400, #"{"status":400,"detail":"Validation failed","properties":{"errors":{"planDayIndex":"The plan has no day 2"}}}"#)
+        }
+
+        await model.startWorkout(dayIndex: 1)
+
+        #expect(model.fieldErrors["planDayIndex"] == "The plan has no day 2")
+        #expect(model.activeSession == nil)
+        #expect(!model.isWorking)
+    }
+
+    @Test("an empty workout starts with no plan and adds no exercises")
+    func startEmpty() async throws {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let before = server.requests.count
+        let empty = sessionJSON().replacingOccurrences(of: #""planId":5"#, with: #""planId":null"#)
+        server.respond { request in
+            if request.path.hasSuffix("/open") { return StubResponse(status: 204) }
+            return .json(201, empty)
+        }
+
+        await model.startEmptyWorkout()
+
+        #expect(calls(server, after: before) == [
+            "GET /api/users/7/workout-sessions/open",
+            "POST /api/users/7/workout-sessions",
+        ])
+        let body = try startBody(server, after: before)
+        #expect(Set(body.keys) == ["startedAt"])
+        #expect(model.activeSession?.id == 12)
+        #expect(model.activeSession?.exerciseEntries.isEmpty == true)
+    }
+
+    @Test("an empty start resumes a workout already open instead of starting another")
+    func startEmptyResumesOpen() async {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let before = server.requests.count
+        let open = sessionJSON(entries: entryJSON(id: 30, order: 0, exercise: bench)).replacingOccurrences(of: #""id":12"#, with: #""id":44"#)
+        server.respond { request in
+            request.path.hasSuffix("/open") ? .json(200, open) : .json(500, #"{"status":500,"detail":"Unexpected error"}"#)
+        }
+
+        await model.startEmptyWorkout()
+
+        #expect(model.activeSession?.id == 44)
+        #expect(!calls(server, after: before).contains("POST /api/users/7/workout-sessions"))
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test("an empty start is offered with no active plan")
+    func startEmptyWithoutPlan() async throws {
+        let server = StubServer()
+        let model = await signedInModel(server, biometrics: true, goals: true)
+        let noPlan = #"{"hasActivePlan":false,"planId":null,"planName":null,"daysInRotation":0,"dayNumber":0,"weekInCycle":1,"deload":false,"alreadyTrainedToday":false,"day":null}"#
+        server.respond { request in request.path.hasSuffix("/next-lift") ? .json(200, noPlan) : .json(200, "[]") }
+        await model.loadNextLift()
+        await model.loadActiveSession()
+        let before = server.requests.count
+        let empty = sessionJSON().replacingOccurrences(of: #""planId":5"#, with: #""planId":null"#)
+        server.respond { request in
+            if request.path.hasSuffix("/open") { return StubResponse(status: 204) }
+            return .json(201, empty)
+        }
+
+        await model.startEmptyWorkout()
+
+        #expect(try startBody(server, after: before)["planId"] == nil)
+        #expect(model.activeSession?.id == 12)
+    }
+
     @Test("a start that fails partway keeps the session that was created")
     func startWorkoutPartialFailure() async {
         let server = StubServer()
