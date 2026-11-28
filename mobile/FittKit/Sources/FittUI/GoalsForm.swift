@@ -115,7 +115,7 @@ struct GoalsForm: View {
     }
 
     private var autoFooter: String {
-        let estimate = model.maintenanceCalories.map { "Your estimated maintenance is about \($0) calories a day. " } ?? ""
+        let estimate = model.maintenanceCalories.map { "Your estimated maintenance is about \($0.formatted()) calories a day. " } ?? ""
         return estimate + "Leave My maintenance empty to use the estimate. Adjust by is a daily surplus (+) or deficit (-) in place of the built-in amount."
     }
 }
