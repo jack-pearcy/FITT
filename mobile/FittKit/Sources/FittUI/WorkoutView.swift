@@ -327,7 +327,7 @@ struct WorkoutView: View {
     /// The sets and reps the plan prescribes for this exercise, when the
     /// session came from the day the server still reports as next.
     private func target(for entry: ExerciseEntry) -> PlanDayExercise? {
-        model.nextLift?.day?.exercises.first { $0.exercise.id == entry.exercise.id }
+        model.planTarget(forExercise: entry.exercise.id)
     }
 }
 

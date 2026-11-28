@@ -52,8 +52,15 @@ public final class AppModel {
     /// The workout in progress, if there is one. Rest ends with it, however it
     /// ends: finished, discarded, on the other device, or at sign-out.
     public private(set) var activeSession: WorkoutSession? {
-        didSet { if activeSession == nil, restTimer != nil { skipRest() } }
+        didSet {
+            if activeSession == nil, restTimer != nil { skipRest() }
+            if activeSession == nil { pickedTrainingDay = nil }
+        }
     }
+    /// The plan day the open workout trains when the user picked one on Today.
+    /// The server does not send the day back, so this lasts until the workout
+    /// ends; after a relaunch `planTarget(forExercise:)` finds it in the plan.
+    public private(set) var pickedTrainingDay: WorkoutPlanDay?
     /// The rest running after the last logged set. Nil when there is none.
     public private(set) var restTimer: RestTimer?
     /// The rest length chosen in Settings. Kept on this device only.
@@ -731,6 +738,8 @@ public final class AppModel {
         }
         await begin(NewWorkoutSession(startedAt: now(), planId: next.planId, planDayIndex: dayIndex),
                     exercises: day.orderedExercises)
+        // Only a pick that started a workout is kept: a resumed one trains its own day.
+        if dayIndex != nil, activeSession != nil, !resumedLastStart { pickedTrainingDay = day }
     }
 
     /// Starts a workout with no plan behind it. The user adds exercises from the
@@ -759,8 +768,24 @@ public final class AppModel {
         plans = read
     }
 
+    /// The plan's target for an exercise in the open workout: the picked day's,
+    /// else the rotation day's, else the first day of the plan that has it.
+    /// A workout with no plan behind it has no targets.
+    public func planTarget(forExercise id: Int64) -> PlanDayExercise? {
+        if let session = activeSession, session.planId == nil { return nil }
+        let days = [pickedTrainingDay, nextLift?.day].compactMap { $0 } + activePlanDays
+        for day in days {
+            if let target = day.exercises.first(where: { $0.exercise.id == id }) { return target }
+        }
+        return nil
+    }
+
+    /// True when the last start found a workout already open and resumed it.
+    private var resumedLastStart = false
+
     /// Resumes an open workout, else starts `request` and adds `exercises` to it.
     private func begin(_ request: NewWorkoutSession, exercises: [PlanDayExercise]) async {
+        resumedLastStart = false
         // A message under the day picker belongs to the last attempt.
         fieldErrors = [:]
         isWorking = true
@@ -797,6 +822,7 @@ public final class AppModel {
         }
         isWorking = false
         if let resumed {
+            resumedLastStart = true
             await settle(resumed, expectedEntries: exercises.count)
         }
     }

@@ -1494,6 +1494,63 @@ struct AppModelTests {
         #expect(model.activeSession?.orderedEntries.map(\.exercise.name) == ["Back Squat"])
     }
 
+    /// Plan 5 where Day B squats 5 x 3, unlike the rotation day's 3 x 5, so a
+    /// target shows which day it came from.
+    private var twoDayPlanHeavyB: String {
+        #"[{"id":5,"ownerUserId":7,"name":"Full Body","daysPerWeek":2,"splitType":"FULL_BODY","active":true,"days":[{"id":20,"orderIndex":0,"dayLabel":"Day A","exercises":[{"id":201,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(bench)}]},{"id":21,"orderIndex":1,"dayLabel":"Day B","exercises":[{"id":211,"orderIndex":0,"sets":5,"reps":3,"exercise":\#(squat)}]}]}]"#
+    }
+
+    @Test("a workout started on a picked day shows that day's targets, not the rotation day's")
+    func pickedDayTargets() async {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let plans = twoDayPlanHeavyB
+        server.respond { _ in .json(200, plans) }
+        await model.loadPlansForPicker()
+        let empty = sessionJSON()
+        let withSquat = sessionJSON(entries: entryJSON(id: 30, order: 0, exercise: squat))
+        server.respond { request in
+            if request.path.hasSuffix("/open") { return StubResponse(status: 204) }
+            return request.path.hasSuffix("/entries") ? .json(200, withSquat) : .json(201, empty)
+        }
+
+        await model.startWorkout(dayIndex: 1)
+
+        #expect(model.pickedTrainingDay?.dayLabel == "Day B")
+        let target = model.planTarget(forExercise: 38)
+        #expect(target?.sets == 5)
+        #expect(target?.reps == 3)
+    }
+
+    @Test("with no remembered pick, targets come from the rotation day and plan, and an unknown exercise has none")
+    func targetFromPlan() async {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let plans = twoDayPlanHeavyB
+        server.respond { _ in .json(200, plans) }
+        await model.loadPlansForPicker()
+
+        #expect(model.pickedTrainingDay == nil)
+        // Bench is on the rotation day; an unknown exercise has no target.
+        #expect(model.planTarget(forExercise: 1)?.sets == 3)
+        #expect(model.planTarget(forExercise: 999) == nil)
+    }
+
+    @Test("a workout with no plan behind it has no plan targets")
+    func emptyWorkoutHasNoTargets() async {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let planless = #"{"id":13,"ownerUserId":7,"planId":null,"startedAt":"2027-01-15T08:00:00Z","finishedAt":null,"notes":null,"exerciseEntries":[]}"#
+        server.respond { request in
+            request.path.hasSuffix("/open") ? StubResponse(status: 204) : .json(201, planless)
+        }
+
+        await model.startEmptyWorkout()
+
+        #expect(model.activeSession?.planId == nil)
+        #expect(model.planTarget(forExercise: 1) == nil)
+    }
+
     @Test("with no pick the start request is the same as before")
     func startWithoutPick() async throws {
         let server = StubServer()
