@@ -111,16 +111,25 @@ struct HistoryView: View {
     }
 }
 
-/// One finished workout: when it was, and every set of every exercise.
+/// One finished workout: when it was, and every set of every exercise. A set
+/// can be tapped to fix its numbers, and the times and notes can be changed.
 private struct SessionDetailView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingDelete = false
+    @State private var editingSet: SetEditTarget?
+    @State private var editingTimes = false
 
     let session: WorkoutSession
     let planName: String?
 
+    /// The session as History holds it now, so an edit shows at once.
+    private var current: WorkoutSession {
+        model.history?.first { $0.id == session.id } ?? session
+    }
+
     var body: some View {
+        let session = current
         ThemedList {
             Section {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
@@ -166,19 +175,39 @@ private struct SessionDetailView: View {
                             .foregroundStyle(Theme.textSecondary)
                     }
                     ForEach(entry.orderedSets) { set in
-                        LabeledContent("Set \(set.setNumber)") {
-                            VStack(alignment: .trailing) {
-                                Text(set.summary(units: model.units))
-                                    .monospacedDigit()
-                                if let rpe = set.rpe {
-                                    Text("RPE \(rpe.formatted())")
-                                        .font(.footnote)
+                        Button {
+                            model.clearErrors()
+                            editingSet = SetEditTarget(loggedSet: set, entryId: entry.id, sessionId: session.id, exerciseName: entry.exercise.name)
+                        } label: {
+                            LabeledContent("Set \(set.setNumber)") {
+                                VStack(alignment: .trailing) {
+                                    Text(set.summary(units: model.units))
+                                        .monospacedDigit()
+                                    if let rpe = set.rpe {
+                                        Text("RPE \(rpe.formatted())")
+                                            .font(.footnote)
+                                    }
                                 }
                             }
+                            .foregroundStyle(Theme.textPrimary)
                         }
+                        .disabled(model.isWorking)
+                        .accessibilityHint("Edit this set")
+                        .accessibilityIdentifier("set.\(set.id)")
                         .setTile()
                     }
                 }
+            }
+
+            Section {
+                Button("Edit Times and Notes") {
+                    model.clearErrors()
+                    editingTimes = true
+                }
+                .disabled(model.isWorking)
+                .accessibilityIdentifier("editWorkout")
+            } footer: {
+                Text("Tap a set to fix its numbers.")
             }
 
             Section {
@@ -186,7 +215,7 @@ private struct SessionDetailView: View {
                     .disabled(model.isWorking)
                     .accessibilityIdentifier("deleteWorkout")
             } footer: {
-                if let message = model.errorMessage {
+                if let message = model.errorMessage, editingSet == nil, !editingTimes {
                     Text(message)
                         .foregroundStyle(Theme.negative)
                         .accessibilityIdentifier("error")
@@ -209,6 +238,159 @@ private struct SessionDetailView: View {
         } message: {
             Text("Its sets are deleted with it. If it counted toward your plan, the plan goes back a day.")
         }
+        .sheet(item: $editingSet, onDismiss: { model.clearErrors() }) { target in
+            SetEditSheet(target: target, units: model.units)
+        }
+        .sheet(isPresented: $editingTimes, onDismiss: { model.clearErrors() }) {
+            SessionEditSheet(session: session)
+        }
         .onAppear { model.clearErrors() }
+    }
+}
+
+/// The set a sheet edits, and where it sits.
+private struct SetEditTarget: Identifiable {
+    let loggedSet: SetEntry
+    let entryId: Int64
+    let sessionId: Int64
+    let exerciseName: String
+
+    var id: Int64 { loggedSet.id }
+}
+
+/// New numbers for one logged set. The weight is in the user's unit.
+private struct SetEditSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: SetDraft
+    @FocusState private var focus: Field?
+
+    let target: SetEditTarget
+
+    private enum Field { case weight, reps, rpe }
+
+    init(target: SetEditTarget, units: UnitsPreference) {
+        self.target = target
+        _draft = State(initialValue: SetDraft(editing: target.loggedSet, units: units))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ThemedForm {
+                Section {
+                    LabeledContent("Weight (\(model.units.weightLabel))") {
+                        TextField(model.units.weightLabel, text: $draft.weight)
+                            .numberEntry(decimal: true)
+                            .focused($focus, equals: .weight)
+                            .accessibilityIdentifier("editWeight")
+                    }
+                    FieldError(field: "weight")
+                    LabeledContent("Reps") {
+                        TextField("reps", text: $draft.reps)
+                            .numberEntry(decimal: false)
+                            .focused($focus, equals: .reps)
+                            .accessibilityIdentifier("editReps")
+                    }
+                    FieldError(field: "reps")
+                    LabeledContent("RPE") {
+                        TextField("none", text: $draft.rpe)
+                            .numberEntry(decimal: true)
+                            .focused($focus, equals: .rpe)
+                            .accessibilityIdentifier("editRpe")
+                    }
+                    FieldError(field: "rpe")
+                } header: {
+                    Text("\(target.exerciseName), set \(target.loggedSet.setNumber)").sectionLabel()
+                } footer: {
+                    Text("Leave the weight empty for a bodyweight set, and RPE empty for none.")
+                }
+                ErrorSection()
+                SubmitSection(title: "Save Set") {
+                    focus = nil
+                    Task {
+                        if await model.editSet(draft, setId: target.loggedSet.id, entryId: target.entryId, sessionId: target.sessionId) {
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .keyboardDoneBar(isShown: focus != nil) { focus = nil }
+            .canvas()
+            .navigationTitle("Edit Set")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            // A message about the last attempt is stale once the user edits the form.
+            .onChange(of: draft) { model.clearErrors() }
+        }
+    }
+}
+
+/// A finished workout's start, finish and notes.
+private struct SessionEditSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var startedAt: Date
+    @State private var finishedAt: Date
+    @State private var notes: String
+
+    let sessionId: Int64
+
+    init(session: WorkoutSession) {
+        sessionId = session.id
+        _startedAt = State(initialValue: session.startedAt)
+        _finishedAt = State(initialValue: session.finishedAt ?? session.startedAt)
+        _notes = State(initialValue: session.notes ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            ThemedForm {
+                Section {
+                    DatePicker("Started", selection: $startedAt, in: ...Date.now)
+                        .accessibilityIdentifier("editStartedAt")
+                    FieldError(field: "startedAt")
+                    DatePicker("Finished", selection: $finishedAt, in: ...Date.now)
+                        .accessibilityIdentifier("editFinishedAt")
+                    FieldError(field: "finishedAt")
+                } footer: {
+                    Text("The finish must be after the start.")
+                }
+                LabeledSection("Notes") {
+                    TextField("How it went, what to change next time", text: $notes, axis: .vertical)
+                        .lineLimit(3...8)
+                        .accessibilityIdentifier("editNotes")
+                    FieldError(field: "notes")
+                }
+                ErrorSection()
+                SubmitSection(title: "Save Changes") {
+                    Task {
+                        if await model.editSession(sessionId, startedAt: startedAt, finishedAt: finishedAt, notes: notes) {
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .canvas()
+            .navigationTitle("Edit Workout")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .onChange(of: startedAt) { model.clearErrors() }
+            .onChange(of: finishedAt) { model.clearErrors() }
+            .onChange(of: notes) { model.clearErrors() }
+        }
     }
 }
