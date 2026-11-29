@@ -52,8 +52,15 @@ public final class AppModel {
     /// The workout in progress, if there is one. Rest ends with it, however it
     /// ends: finished, discarded, on the other device, or at sign-out.
     public private(set) var activeSession: WorkoutSession? {
-        didSet { if activeSession == nil, restTimer != nil { skipRest() } }
+        didSet {
+            if activeSession == nil, restTimer != nil { skipRest() }
+            if activeSession == nil { pickedTrainingDay = nil }
+        }
     }
+    /// The plan day the open workout trains when the user picked one on Today.
+    /// The server does not send the day back, so this lasts until the workout
+    /// ends; after a relaunch `planTarget(forExercise:)` finds it in the plan.
+    public private(set) var pickedTrainingDay: WorkoutPlanDay?
     /// The rest running after the last logged set. Nil when there is none.
     public private(set) var restTimer: RestTimer?
     /// The rest length chosen in Settings. Kept on this device only.
@@ -716,12 +723,72 @@ public final class AppModel {
     /// workout started on the watch after this screen loaded, is resumed as it
     /// stands instead of starting another. The other device may still be adding
     /// its exercises then, so a resumed workout is read again until it settles.
-    public func startWorkout() async {
+    ///
+    /// `dayIndex` is a day the user picked, from 0 in the plan's day order, in
+    /// place of the day the rotation points at.
+    public func startWorkout(dayIndex: Int? = nil) async {
         guard case .signedIn = phase, !isWorking, activeSession == nil,
-              let next = nextLift, let day = next.day
+              let next = nextLift, let rotationDay = next.day
         else { return }
+        var day = rotationDay
+        if let dayIndex {
+            let days = activePlanDays
+            guard days.indices.contains(dayIndex) else { return }
+            day = days[dayIndex]
+        }
+        await begin(NewWorkoutSession(startedAt: now(), planId: next.planId, planDayIndex: dayIndex),
+                    exercises: day.orderedExercises)
+        // Only a pick that started a workout is kept: a resumed one trains its own day.
+        if dayIndex != nil, activeSession != nil, !resumedLastStart { pickedTrainingDay = day }
+    }
+
+    /// Starts a workout with no plan behind it. The user adds exercises from the
+    /// workout screen. An open workout is resumed instead, as with a plan day.
+    public func startEmptyWorkout() async {
+        guard case .signedIn = phase, !isWorking, activeSession == nil else { return }
+        await begin(NewWorkoutSession(startedAt: now(), planId: nil), exercises: [])
+    }
+
+    /// The days of the active plan in rotation order, for the day picker. Empty
+    /// until the plans are read.
+    public var activePlanDays: [WorkoutPlanDay] {
+        guard let planId = nextLift?.planId,
+              let plan = plans?.first(where: { $0.id == planId })
+        else { return [] }
+        return plan.orderedDays
+    }
+
+    /// Reads the plans for the day picker on Today, when they are not read yet.
+    /// The picker is help, not a step: a failure leaves it out with no message.
+    public func loadPlansForPicker() async {
+        guard case .signedIn(let userId) = phase, plans == nil else { return }
+        guard let read = try? await backend.workoutPlans(userId: userId) else { return }
+        // The answer is dropped if the user signed out or the plans were read meanwhile.
+        guard case .signedIn(userId) = phase, plans == nil else { return }
+        plans = read
+    }
+
+    /// The plan's target for an exercise in the open workout: the picked day's,
+    /// else the rotation day's, else the first day of the plan that has it.
+    /// A workout with no plan behind it has no targets.
+    public func planTarget(forExercise id: Int64) -> PlanDayExercise? {
+        if let session = activeSession, session.planId == nil { return nil }
+        let days = [pickedTrainingDay, nextLift?.day].compactMap { $0 } + activePlanDays
+        for day in days {
+            if let target = day.exercises.first(where: { $0.exercise.id == id }) { return target }
+        }
+        return nil
+    }
+
+    /// True when the last start found a workout already open and resumed it.
+    private var resumedLastStart = false
+
+    /// Resumes an open workout, else starts `request` and adds `exercises` to it.
+    private func begin(_ request: NewWorkoutSession, exercises: [PlanDayExercise]) async {
+        resumedLastStart = false
+        // A message under the day picker belongs to the last attempt.
+        fieldErrors = [:]
         isWorking = true
-        let startedAt = now()
         var resumed: WorkoutSession?
         await load { userId in
             let open: WorkoutSession?
@@ -739,8 +806,7 @@ public final class AppModel {
             }
             var session: WorkoutSession
             do {
-                session = try await self.backend.startSession(
-                    NewWorkoutSession(startedAt: startedAt, planId: next.planId), userId: userId)
+                session = try await self.backend.startSession(request, userId: userId)
             } catch BackendError.openSessionExists(let openSessionId) {
                 // Another device started one between the two calls above.
                 let named = try await self.backend.session(openSessionId, userId: userId)
@@ -749,14 +815,15 @@ public final class AppModel {
                 return
             }
             self.activeSession = session
-            for item in day.orderedExercises {
+            for item in exercises {
                 session = try await self.backend.addEntry(exerciseId: item.exercise.id, sessionId: session.id, userId: userId)
                 self.activeSession = session
             }
         }
         isWorking = false
         if let resumed {
-            await settle(resumed, expectedEntries: day.exercises.count)
+            resumedLastStart = true
+            await settle(resumed, expectedEntries: exercises.count)
         }
     }
 

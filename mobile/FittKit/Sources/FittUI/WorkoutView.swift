@@ -135,7 +135,10 @@ struct WorkoutView: View {
                     .disabled(model.isWorking)
                     .accessibilityIdentifier("addExercise")
                 } footer: {
-                    Text("Added for this workout only. Your plan stays as it is.")
+                    // A workout with no plan has no plan to leave alone.
+                    Text(session.planId == nil
+                         ? "Add the exercises you train as you go."
+                         : "Added for this workout only. Your plan stays as it is.")
                 }
 
                 LabeledSection("Notes") {
@@ -171,7 +174,9 @@ struct WorkoutView: View {
                     .accessibilityIdentifier("finishWorkout")
                     .bareRow()
                 } footer: {
-                    Text("Finishing moves your plan on to its next day.")
+                    Text(session.planId == nil
+                         ? "Finishing saves it to History. Your plan stays on the same day."
+                         : "Finishing moves your plan on to its next day.")
                 }
 
                 Section {
@@ -327,7 +332,7 @@ struct WorkoutView: View {
     /// The sets and reps the plan prescribes for this exercise, when the
     /// session came from the day the server still reports as next.
     private func target(for entry: ExerciseEntry) -> PlanDayExercise? {
-        model.nextLift?.day?.exercises.first { $0.exercise.id == entry.exercise.id }
+        model.planTarget(forExercise: entry.exercise.id)
     }
 }
 
