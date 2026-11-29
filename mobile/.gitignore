@@ -6,6 +6,7 @@
 *.xcodeproj
 App/Info.plist
 Watch/Info.plist
+RestWidget/Info.plist
 
 # Xcode per-user state
 xcuserdata/
