@@ -95,6 +95,11 @@ public final class AppModel {
     /// The alert when rest is over. Nil schedules none, which is what the tests
     /// and previews get unless they pass one.
     private let restAlerts: (any RestAlerts)?
+    /// The countdown on the Lock Screen and in the Dynamic Island. Nil shows
+    /// none, which is what the tests and previews get unless they pass one.
+    private let restActivities: (any RestActivities)?
+    /// The exercise the running rest follows, shown beside the countdown.
+    private var restExercise: String?
     private let deviceSettings: DeviceSettings
     /// The permission question and the scheduling that follows it. Kept so a
     /// newer rest, or a skip, can stop an older one that is still waiting.
@@ -105,6 +110,7 @@ public final class AppModel {
         tokenStore: any TokenStore,
         drafts: DraftStore? = nil,
         restAlerts: (any RestAlerts)? = nil,
+        restActivities: (any RestActivities)? = nil,
         deviceSettings: DeviceSettings = DeviceSettings(),
         now: @escaping @Sendable () -> Date = { Date() },
         pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -113,6 +119,7 @@ public final class AppModel {
         self.tokenStore = tokenStore
         self.drafts = drafts
         self.restAlerts = restAlerts
+        self.restActivities = restActivities
         self.deviceSettings = deviceSettings
         self.restLength = deviceSettings.restLength
         self.now = now
@@ -934,16 +941,20 @@ public final class AppModel {
         // A 400 from the server names the same fields; file them under this entry too.
         fieldErrors = Self.keyed(fieldErrors, entryId: entryId)
         // Each saved set starts a fresh rest, which replaces the one running.
-        if saved { startRest() }
+        if saved { startRest(exercise: activeSession?.exerciseEntries.first { $0.id == entryId }?.exercise.name) }
         return saved
     }
 
     // MARK: Rest
 
-    /// Starts rest at the length chosen in Settings, and the alert for its end.
-    func startRest() {
-        restTimer = RestTimer(length: restLength, now: now())
+    /// Starts rest at the length chosen in Settings, with the alert for its end
+    /// and the countdown outside the app.
+    func startRest(exercise: String? = nil) {
+        let timer = RestTimer(length: restLength, now: now())
+        restTimer = timer
+        restExercise = exercise
         scheduleRestAlert()
+        restActivities?.show(timer, exercise: exercise)
     }
 
     /// Adds 30 seconds and moves the alert with it.
@@ -951,6 +962,7 @@ public final class AppModel {
         guard restTimer != nil else { return }
         restTimer?.addExtra(now: now())
         scheduleRestAlert()
+        if let timer = restTimer { restActivities?.show(timer, exercise: restExercise) }
     }
 
     /// Ends rest now and removes its alert.
@@ -958,7 +970,9 @@ public final class AppModel {
         restAlertTask?.cancel()
         restAlertTask = nil
         restTimer = nil
+        restExercise = nil
         restAlerts?.cancel()
+        restActivities?.end()
     }
 
     /// A new rest length for the next rest. The one running keeps its own.
