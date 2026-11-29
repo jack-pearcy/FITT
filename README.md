@@ -8,19 +8,9 @@ Live: https://fittapp.dev
 
 ---
 
-## What It Does
+## Features
 
 A strength-training and body-metrics tracker. Users onboard with biometrics and goals, receive an automatically calculated calorie target, build workout plans, run and log training sessions, and get progression suggestions from a pluggable progression engine. The system is API-first, so multiple clients read from one authoritative source of truth.
-
----
-
-## Tech Stack
-
-- Backend: Java 21, Spring Boot 4, Spring Security (OAuth2 Resource Server / JWT), Spring Data JPA, Hibernate, Bean Validation
-- Database: MySQL 8.4 in production, H2 for unit tests, Flyway for versioned migrations
-- Testing: JUnit 5, Mockito, AssertJ, Spring MockMvc, Spring Security Test, Testcontainers (real MySQL)
-- Infrastructure and DevOps: Docker (multi-stage, non-root), GitHub Actions (CI/CD), GitHub Container Registry, Trivy (image scanning), Caddy (reverse proxy, automatic HTTPS), Hetzner Cloud
-- Frontend: Angular and TypeScript, a throwaway test harness. A native iOS client is the planned primary consumer.
 
 ---
 
@@ -37,6 +27,16 @@ The API is designed so that logic a thick client might otherwise duplicate is pu
 
 ---
 
+## Tech Stack
+
+- Backend: Java 21, Spring Boot 4, Spring Security (OAuth2 Resource Server / JWT), Spring Data JPA, Hibernate, Bean Validation
+- Database: MySQL 8.4 in production, H2 for unit tests, Flyway for versioned migrations
+- Testing: JUnit 5, Mockito, AssertJ, Spring MockMvc, Spring Security Test, Testcontainers (real MySQL)
+- Infrastructure and DevOps: Docker (multi-stage, non-root), GitHub Actions (CI/CD), GitHub Container Registry, Trivy (image scanning), Caddy (reverse proxy, automatic HTTPS), Hetzner Cloud
+- Frontend: Angular and TypeScript, a throwaway test harness. A native iOS client is the planned primary consumer.
+
+---
+
 ## Security
 
 - Stateless JWT authentication via Spring Security OAuth2 Resource Server, with issuer validation and configurable secret and token TTL
@@ -48,16 +48,7 @@ The API is designed so that logic a thick client might otherwise duplicate is pu
 
 ---
 
-## Testing and CI/CD
-
-- 193 automated backend tests (190 fast unit/slice and 3 Testcontainers integration), plus 91 frontend tests. The Maven Surefire/Failsafe split runs the fast unit and H2-backed tests first; a Testcontainers MySQL 8.4 container then runs the integration tests, so fast failures surface before anything heavier starts.
-- Pipeline (GitHub Actions): CI runs on every pull request and push to main. On merge to main, multi-stage non-root Docker images are built, scanned with Trivy for fixable HIGH/CRITICAL CVEs, and published to GHCR only if the scan passes, so a vulnerable image never reaches the registry.
-- Deployment: a separate, manually-gated workflow deploys a chosen image SHA over SSH using a run-scoped registry token (no standing credentials on the server), behind Caddy with automatic Let's Encrypt HTTPS. This is human-approved Continuous Delivery by design.
-- Branch protection: main requires a passing CI status check and a pull request before merge, and direct pushes are blocked. Conventional Commits and squash merges keep a linear history.
-
----
-
-## Running the Project Locally
+## Getting Started
 
 Backend, from the `backend` directory:
 
@@ -74,9 +65,18 @@ The frontend starts on port 4200.
 
 ---
 
-## Project Status
+## Tests
 
-The backend, security model, CI/CD pipeline, and live deployment are complete and running. A native iOS client (SwiftUI) is planned as the primary consumer, alongside a nutrition domain and workout program templates.
+- 193 automated backend tests (190 fast unit/slice and 3 Testcontainers integration), plus 91 frontend tests. The Maven Surefire/Failsafe split runs the fast unit and H2-backed tests first; a Testcontainers MySQL 8.4 container then runs the integration tests, so fast failures surface before anything heavier starts.
+- Pipeline (GitHub Actions): CI runs on every pull request and push to main. On merge to main, multi-stage non-root Docker images are built, scanned with Trivy for fixable HIGH/CRITICAL CVEs, and published to GHCR only if the scan passes, so a vulnerable image never reaches the registry.
+- Deployment: a separate, manually-gated workflow deploys a chosen image SHA over SSH using a run-scoped registry token (no standing credentials on the server), behind Caddy with automatic Let's Encrypt HTTPS. This is human-approved Continuous Delivery by design.
+- Branch protection: main requires a passing CI status check and a pull request before merge, and direct pushes are blocked. Conventional Commits and squash merges keep a linear history.
+
+---
+
+## Roadmap
+
+The backend, security model, CI/CD pipeline, and live deployment are complete and running. The native iPhone and Apple Watch apps (SwiftUI) are in active development.
 
 Project direction, development phases, and architectural decisions are documented in `ROADMAP.md`.
 
