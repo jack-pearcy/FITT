@@ -682,6 +682,70 @@ public final class AppModel {
         return true
     }
 
+    // MARK: Editing a logged workout
+
+    /// Saves new numbers for a logged set. The weight is typed in the user's
+    /// unit and sent in kilograms. History, records and charts read the answer.
+    public func editSet(_ draft: SetDraft, setId: Int64, entryId: Int64, sessionId: Int64) async -> Bool {
+        guard case .signedIn = phase, !isWorking else { return false }
+        clearErrors()
+        let set: EditedSet
+        do {
+            set = EditedSet(try draft.loggedSet(units: units))
+        } catch {
+            fieldErrors = error.fields
+            return false
+        }
+        isWorking = true
+        defer { isWorking = false }
+        var saved = false
+        await load { userId in
+            let updated = try await self.backend.updateSet(set, setId: setId, entryId: entryId, sessionId: sessionId, userId: userId)
+            self.store(updated)
+            saved = true
+        }
+        // Suggestions are worked out from the finished sessions.
+        if saved { suggestions = [:] }
+        return saved
+    }
+
+    /// Changes a finished workout's start, finish and notes. The workout in
+    /// progress is finished from its own screen, so it is not edited here.
+    public func editSession(_ sessionId: Int64, startedAt: Date, finishedAt: Date, notes: String) async -> Bool {
+        guard case .signedIn = phase, !isWorking, activeSession?.id != sessionId else { return false }
+        clearErrors()
+        let edit: SessionEdit
+        do {
+            edit = try SessionEdit(startedAt: startedAt, finishedAt: finishedAt, notes: notes)
+        } catch {
+            fieldErrors = error.fields
+            return false
+        }
+        isWorking = true
+        defer { isWorking = false }
+        var saved = false
+        await load { userId in
+            let updated = try await self.backend.updateSession(edit, sessionId: sessionId, userId: userId)
+            self.store(updated)
+            saved = true
+        }
+        guard saved else { return false }
+        suggestions = [:]
+        // A moved finish can change the last day trained and whether today counts.
+        await loadNextLift()
+        return true
+    }
+
+    /// Puts a session the server answered with in its place: the workout in
+    /// progress, or the history, which stays ordered by start.
+    private func store(_ session: WorkoutSession) {
+        if activeSession?.id == session.id { activeSession = session }
+        guard var list = history, session.isFinished else { return }
+        list.removeAll { $0.id == session.id }
+        list.append(session)
+        history = SessionHistory.finished(list)
+    }
+
     // MARK: Progression
 
     public func loadProgressionModel() async {

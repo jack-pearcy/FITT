@@ -292,6 +292,16 @@ public struct Backend: Sendable {
         try await send("DELETE", "/api/users/\(userId)/workout-sessions/\(sessionId)/entries/\(entryId)/sets/\(setId)", body: nil as NoBody?, authenticated: true)
     }
 
+    /// Replaces the reps, weight and RPE of a logged set. The server answers with the session.
+    public func updateSet(_ set: EditedSet, setId: Int64, entryId: Int64, sessionId: Int64, userId: Int64) async throws -> WorkoutSession {
+        try await send("PUT", "/api/users/\(userId)/workout-sessions/\(sessionId)/entries/\(entryId)/sets/\(setId)", body: set, authenticated: true)
+    }
+
+    /// Changes a finished session's start, finish and notes. The server answers with the session.
+    public func updateSession(_ edit: SessionEdit, sessionId: Int64, userId: Int64) async throws -> WorkoutSession {
+        try await send("PATCH", "/api/users/\(userId)/workout-sessions/\(sessionId)", body: edit, authenticated: true)
+    }
+
     /// Marks the session finished. Safe to repeat: the server keeps the first finish time.
     public func finishSession(_ sessionId: Int64, finish: FinishSession, userId: Int64) async throws -> WorkoutSession {
         try await send("POST", "/api/users/\(userId)/workout-sessions/\(sessionId)/finish", body: finish, authenticated: true)

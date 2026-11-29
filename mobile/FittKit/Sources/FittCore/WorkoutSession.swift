@@ -224,6 +224,63 @@ public struct LoggedSet: Encodable, Equatable, Sendable {
     }
 }
 
+/// The body of `PUT .../sets/{setId}`: new numbers for a set already logged.
+/// The server replaces all three, so a missing weight or RPE is sent as null,
+/// which clears it.
+public struct EditedSet: Encodable, Equatable, Sendable {
+    public let reps: Int
+    public let weight: Decimal?
+    public let rpe: Decimal?
+
+    public init(reps: Int, weight: Decimal?, rpe: Decimal?) {
+        self.reps = reps
+        self.weight = weight
+        self.rpe = rpe
+    }
+
+    /// The numbers of a set checked the way a logged one is.
+    public init(_ set: LoggedSet) {
+        self.init(reps: set.reps, weight: set.weight, rpe: set.rpe)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(reps, forKey: .reps)
+        try container.encode(weight, forKey: .weight)
+        try container.encode(rpe, forKey: .rpe)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case reps, weight, rpe
+    }
+}
+
+/// The body of `PATCH .../workout-sessions/{id}`: a finished workout's start,
+/// finish and notes. Notes are trimmed, and blank notes are sent as empty
+/// text, which clears them on the server.
+public struct SessionEdit: Encodable, Equatable, Sendable {
+    public let startedAt: String
+    public let finishedAt: String
+    public let notes: String
+
+    public init(startedAt: Date, finishedAt: Date, notes text: String) throws(ValidationFailure) {
+        var problems: [String: String] = [:]
+        if finishedAt <= startedAt {
+            problems["finishedAt"] = "The finish must be after the start"
+        }
+        var notes = ""
+        do {
+            notes = try SessionNotes(text: text).notes ?? ""
+        } catch {
+            problems.merge(error.fields) { first, _ in first }
+        }
+        guard problems.isEmpty else { throw ValidationFailure(fields: problems) }
+        self.startedAt = ServerInstant.format(startedAt)
+        self.finishedAt = ServerInstant.format(finishedAt)
+        self.notes = notes
+    }
+}
+
 /// One set as typed. Reps are required; weight is empty for a bodyweight set,
 /// and RPE is optional. The weight is in the unit the user works in.
 public struct SetDraft: Equatable, Sendable {
@@ -244,6 +301,16 @@ public struct SetDraft: Equatable, Sendable {
         self.reps = reps
         self.rpe = rpe
         self.prefillKilograms = prefillKilograms
+    }
+
+    /// A logged set to edit, shown in the user's unit. The stored kilograms are
+    /// kept, so saving without touching the weight leaves it exactly as it was.
+    public init(editing set: SetEntry, units: UnitsPreference) {
+        self.init(
+            weight: set.weight.map { units.shown(kilograms: $0).description } ?? "",
+            reps: set.reps.map(String.init) ?? "",
+            rpe: set.rpe.map(\.description) ?? "",
+            prefillKilograms: set.weight)
     }
 
     /// The set to send. The weight is converted to kilograms, the unit the server stores.
