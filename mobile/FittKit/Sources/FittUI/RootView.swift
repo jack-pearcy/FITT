@@ -22,12 +22,15 @@ public struct AppServices: Sendable {
 public struct RootView: View {
     @State private var model: AppModel
 
-    public init(services: AppServices) {
+    /// `restActivities` shows rest on the Lock Screen. The app target passes the
+    /// ActivityKit version, which needs the app's widget extension.
+    public init(services: AppServices, restActivities: (any RestActivities)? = nil) {
         _model = State(initialValue: AppModel(
             backend: services.backend,
             tokenStore: services.tokenStore,
             drafts: DraftStore(),
-            restAlerts: SystemRestAlerts()
+            restAlerts: SystemRestAlerts(),
+            restActivities: restActivities
         ))
     }
 

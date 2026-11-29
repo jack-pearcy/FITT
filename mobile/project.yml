@@ -19,7 +19,8 @@ targets:
   FITT:
     type: application
     platform: iOS
-    sources: [App]
+    # LiveActivity holds the rest countdown's attributes, shared with the widget.
+    sources: [App, LiveActivity]
     info:
       path: App/Info.plist
       properties:
@@ -41,6 +42,9 @@ targets:
         # Remote hosts still require https.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        # The rest countdown on the Lock Screen and in the Dynamic Island. It is
+        # local only: no push updates, so no entitlement is needed.
+        NSSupportsLiveActivities: true
     dependencies:
       - package: FittKit
         product: FittUI
@@ -49,6 +53,8 @@ targets:
       # Puts the watch app inside the phone app, which is how it reaches a watch:
       # installing FITT on the iPhone offers it on the paired Apple Watch.
       - target: FITTWatch
+      # The extension that draws the rest countdown.
+      - target: FITTRestWidget
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.fittapp.fitt
@@ -60,6 +66,26 @@ targets:
         # so it is not kept in the repository:
         #   FITT_DEVELOPMENT_TEAM=ABCDE12345 xcodegen
         # Without it the value is empty, which is enough for the simulator.
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ${FITT_DEVELOPMENT_TEAM}
+  FITTRestWidget:
+    type: app-extension
+    platform: iOS
+    sources: [RestWidget, LiveActivity]
+    info:
+      path: RestWidget/Info.plist
+      properties:
+        CFBundleDisplayName: FITT
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        # An extension's id must start with the id of the app it ships in.
+        PRODUCT_BUNDLE_IDENTIFIER: dev.fittapp.fitt.restwidget
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ${FITT_DEVELOPMENT_TEAM}
   FITTWatch:
