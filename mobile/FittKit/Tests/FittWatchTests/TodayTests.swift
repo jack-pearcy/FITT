@@ -61,7 +61,10 @@ import Testing
 
         await model.startWorkout()
 
-        #expect(backend.started == [NewWorkoutSession(startedAt: startedAt, planId: 3)])
+        #expect(backend.started.map(\.startedAt) == [NewWorkoutSession(startedAt: startedAt, planId: 3).startedAt])
+        #expect(backend.started.map(\.planId) == [3])
+        // Each start carries an id made on the device.
+        #expect(backend.started.allSatisfy { UUID(uuidString: $0.clientId) != nil })
         #expect(backend.addedExercises == [20, 10])
         #expect(model.activeSession?.exerciseEntries.map(\.exercise.id) == [20, 10])
         #expect(model.isStarting == false)

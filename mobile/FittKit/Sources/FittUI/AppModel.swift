@@ -254,6 +254,8 @@ public final class AppModel {
     private func endSession() {
         try? tokenStore.clear()
         drafts?.removeAll()
+        pendingActionIds = [:]
+        startClientIds = [:]
         onboarding = nil
         maintenanceCalories = nil
         nextLift = nil
@@ -736,8 +738,9 @@ public final class AppModel {
             guard days.indices.contains(dayIndex) else { return }
             day = days[dayIndex]
         }
-        await begin(NewWorkoutSession(startedAt: now(), planId: next.planId, planDayIndex: dayIndex),
-                    exercises: day.orderedExercises)
+        let startKey = "start:\(next.planId.map(String.init) ?? "-"):\(dayIndex.map(String.init) ?? "-")"
+        await begin(NewWorkoutSession(startedAt: now(), planId: next.planId, planDayIndex: dayIndex, clientId: actionId(startKey)),
+                    startKey: startKey, exercises: day.orderedExercises)
         // Only a pick that started a workout is kept: a resumed one trains its own day.
         if dayIndex != nil, activeSession != nil, !resumedLastStart { pickedTrainingDay = day }
     }
@@ -746,7 +749,8 @@ public final class AppModel {
     /// workout screen. An open workout is resumed instead, as with a plan day.
     public func startEmptyWorkout() async {
         guard case .signedIn = phase, !isWorking, activeSession == nil else { return }
-        await begin(NewWorkoutSession(startedAt: now(), planId: nil), exercises: [])
+        await begin(NewWorkoutSession(startedAt: now(), planId: nil, clientId: actionId("start:empty")),
+                    startKey: "start:empty", exercises: [])
     }
 
     /// The days of the active plan in rotation order, for the day picker. Empty
@@ -783,8 +787,25 @@ public final class AppModel {
     /// True when the last start found a workout already open and resumed it.
     private var resumedLastStart = false
 
+    /// The id of each write the user asked for and the server has not answered
+    /// yet, by what the write is. A retry of the same write after a failure,
+    /// such as a lost connection after the server saved it, sends the same id,
+    /// and the server takes it as the first. A write the server answers drops
+    /// only its own key, so the next identical set is a new write with a new id
+    /// while another write still waiting keeps its id.
+    private var pendingActionIds: [String: UUID] = [:]
+    /// The id each workout was started with on this device, sent again at finish.
+    private var startClientIds: [Int64: UUID] = [:]
+
+    private func actionId(_ key: String) -> UUID {
+        if let id = pendingActionIds[key] { return id }
+        let id = UUID()
+        pendingActionIds[key] = id
+        return id
+    }
+
     /// Resumes an open workout, else starts `request` and adds `exercises` to it.
-    private func begin(_ request: NewWorkoutSession, exercises: [PlanDayExercise]) async {
+    private func begin(_ request: NewWorkoutSession, startKey: String, exercises: [PlanDayExercise]) async {
         resumedLastStart = false
         // A message under the day picker belongs to the last attempt.
         fieldErrors = [:]
@@ -815,8 +836,14 @@ public final class AppModel {
                 return
             }
             self.activeSession = session
+            if let started = UUID(uuidString: request.clientId) { self.startClientIds[session.id] = started }
+            self.pendingActionIds[startKey] = nil
             for item in exercises {
-                session = try await self.backend.addEntry(exerciseId: item.exercise.id, sessionId: session.id, userId: userId)
+                let entryKey = "entry:\(session.id):\(item.exercise.id)"
+                session = try await self.backend.addEntry(
+                    exerciseId: item.exercise.id, sessionId: session.id, userId: userId,
+                    clientId: self.actionId(entryKey))
+                self.pendingActionIds[entryKey] = nil
                 self.activeSession = session
             }
         }
@@ -861,7 +888,11 @@ public final class AppModel {
         isWorking = true
         defer { isWorking = false }
         await load { userId in
-            self.activeSession = try await self.backend.addEntry(exerciseId: exercise.id, sessionId: session.id, userId: userId)
+            let entryKey = "entry:\(session.id):\(exercise.id)"
+            self.activeSession = try await self.backend.addEntry(
+                exerciseId: exercise.id, sessionId: session.id, userId: userId,
+                clientId: self.actionId(entryKey))
+            self.pendingActionIds[entryKey] = nil
         }
     }
 
@@ -880,6 +911,7 @@ public final class AppModel {
     public func logSet(_ draft: SetDraft, entryId: Int64) async -> Bool {
         // A second tap while the first is on its way would log the set twice.
         guard let session = activeSession, !isWorking else { return false }
+        let tappedAt = now()
         clearErrors()
         let set: LoggedSet
         do {
@@ -891,8 +923,12 @@ public final class AppModel {
         isWorking = true
         defer { isWorking = false }
         var saved = false
+        // The same set tapped again after a failure is the same write.
+        let setKey = "set:\(session.id):\(entryId):\(set.reps):\(set.weight.map { "\($0)" } ?? "-"):\(set.rpe.map { "\($0)" } ?? "-")"
+        let stamped = set.stamped(clientId: actionId(setKey), performedAt: tappedAt)
         await load { userId in
-            self.activeSession = try await self.backend.logSet(set, entryId: entryId, sessionId: session.id, userId: userId)
+            self.activeSession = try await self.backend.logSet(stamped, entryId: entryId, sessionId: session.id, userId: userId)
+            self.pendingActionIds[setKey] = nil
             saved = true
         }
         // A 400 from the server names the same fields; file them under this entry too.
@@ -978,13 +1014,15 @@ public final class AppModel {
     /// Finishes the workout. A finished session is what moves the plan to its next day.
     public func finishWorkout() async {
         guard let session = activeSession, !isWorking else { return }
+        let finish = FinishSession(clientId: startClientIds[session.id], finishedAt: now())
         isWorking = true
         defer { isWorking = false }
         var finished: WorkoutSession?
         await load { userId in
-            finished = try await self.backend.finishSession(session.id, userId: userId)
+            finished = try await self.backend.finishSession(session.id, finish: finish, userId: userId)
         }
         guard let finished else { return }
+        startClientIds[finished.id] = nil
         activeSession = nil
         // The next suggestion depends on the workout that was just finished.
         suggestions = [:]

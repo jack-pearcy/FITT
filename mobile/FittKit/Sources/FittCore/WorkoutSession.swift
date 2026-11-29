@@ -131,11 +131,33 @@ public struct NewWorkoutSession: Encodable, Equatable, Sendable {
     /// The plan day the user picked, from 0 in the plan's day order, in place
     /// of the day the rotation points at. Left out of the body when nil.
     public let planDayIndex: Int?
+    /// Made on the device, so a start sent twice makes one workout.
+    public let clientId: String
 
-    public init(startedAt: Date, planId: Int64?, planDayIndex: Int? = nil) {
+    public init(startedAt: Date, planId: Int64?, planDayIndex: Int? = nil, clientId: UUID = UUID()) {
         self.startedAt = ServerInstant.format(startedAt)
         self.planId = planId
         self.planDayIndex = planDayIndex
+        self.clientId = ClientId.text(clientId)
+    }
+}
+
+/// The ids the device makes for what the user does. The server compares them
+/// lower-case, so they are sent that way.
+public enum ClientId {
+    public static func text(_ id: UUID) -> String { id.uuidString.lowercased() }
+}
+
+/// The body of `POST .../workout-sessions/{id}/finish`.
+public struct FinishSession: Encodable, Equatable, Sendable {
+    /// The id the device made when it started the workout. Nil when this device did not start it.
+    public let clientId: String?
+    /// When the user tapped Finish.
+    public let finishedAt: String
+
+    public init(clientId: UUID?, finishedAt: Date) {
+        self.clientId = clientId.map(ClientId.text)
+        self.finishedAt = ServerInstant.format(finishedAt)
     }
 }
 
@@ -168,9 +190,12 @@ public struct SessionNotes: Encodable, Equatable, Sendable {
 /// The body of `POST .../entries`.
 public struct NewExerciseEntry: Encodable, Equatable, Sendable {
     public let exerciseId: Int64
+    /// Made on the device, so an add sent twice adds the exercise once.
+    public let clientId: String
 
-    public init(exerciseId: Int64) {
+    public init(exerciseId: Int64, clientId: UUID = UUID()) {
         self.exerciseId = exerciseId
+        self.clientId = ClientId.text(clientId)
     }
 }
 
@@ -179,11 +204,23 @@ public struct LoggedSet: Encodable, Equatable, Sendable {
     public let reps: Int
     public let weight: Decimal?
     public let rpe: Decimal?
+    /// Made on the device, so a set sent twice is logged once. Set by `stamped`.
+    public let clientId: String?
+    /// When the user tapped Log. Set by `stamped`.
+    public let performedAt: String?
 
-    public init(reps: Int, weight: Decimal? = nil, rpe: Decimal? = nil) {
+    public init(reps: Int, weight: Decimal? = nil, rpe: Decimal? = nil,
+                clientId: UUID? = nil, performedAt: Date? = nil) {
         self.reps = reps
         self.weight = weight
         self.rpe = rpe
+        self.clientId = clientId.map(ClientId.text)
+        self.performedAt = performedAt.map(ServerInstant.format)
+    }
+
+    /// The same set with the id and the time of the tap that logs it.
+    public func stamped(clientId: UUID, performedAt: Date) -> LoggedSet {
+        LoggedSet(reps: reps, weight: weight, rpe: rpe, clientId: clientId, performedAt: performedAt)
     }
 }
 

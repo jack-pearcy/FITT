@@ -1488,6 +1488,7 @@ struct AppModelTests {
         let body = try startBody(server, after: before)
         #expect(body["planId"] as? Int == 5)
         #expect(body["planDayIndex"] as? Int == 1)
+        #expect((body["clientId"] as? String).flatMap(UUID.init(uuidString:)) != nil)
         let entry = try #require(server.requests.dropFirst(before).first { $0.path.hasSuffix("/entries") })
         let entryBody = try #require(try JSONSerialization.jsonObject(with: entry.body) as? [String: Any])
         #expect(entryBody["exerciseId"] as? Int == 38)
@@ -1565,7 +1566,8 @@ struct AppModelTests {
         await model.startWorkout()
 
         let body = try startBody(server, after: before)
-        #expect(Set(body.keys) == ["startedAt", "planId"])
+        // As before, plus the id made on the device for this start.
+        #expect(Set(body.keys) == ["startedAt", "planId", "clientId"])
         #expect(body["planId"] as? Int == 5)
     }
 
@@ -1621,7 +1623,7 @@ struct AppModelTests {
             "POST /api/users/7/workout-sessions",
         ])
         let body = try startBody(server, after: before)
-        #expect(Set(body.keys) == ["startedAt"])
+        #expect(Set(body.keys) == ["startedAt", "clientId"])
         #expect(model.activeSession?.id == 12)
         #expect(model.activeSession?.exerciseEntries.isEmpty == true)
     }
@@ -1997,6 +1999,106 @@ struct AppModelTests {
         #expect(model.activeSession?.loggedSetCount == 1)
         #expect(model.fieldErrors.isEmpty)
         #expect(calls(server, after: before) == ["POST /api/users/7/workout-sessions/12/entries/30/sets"])
+    }
+
+    // MARK: Device-made ids (P6)
+
+    private func body(_ request: RecordedRequest) throws -> [String: Any] {
+        try #require(try JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+    }
+
+    @Test("a set carries an id and the time of the tap; tapped again after a failure it keeps the id")
+    func setRetryKeepsId() async throws {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: true)
+        let before = server.requests.count
+        // The connection drops on the way back, as when the server saved it but the answer was lost.
+        server.respond(nil)
+        #expect(await model.logSet(SetDraft(weight: "100", reps: "8"), entryId: 30) == false)
+        let updated = sessionJSON(entries: entryJSON(id: 30, order: 0, exercise: bench, sets: #"{"id":101,"setNumber":1,"reps":8,"weight":100.00,"rpe":null,"completed":true}"#))
+        server.respond { _ in .json(200, updated) }
+        #expect(await model.logSet(SetDraft(weight: "100", reps: "8"), entryId: 30))
+
+        let sets = try server.requests.dropFirst(before).filter { $0.path.hasSuffix("/sets") }.map(body)
+        #expect(sets.count == 2)
+        let id = try #require(sets.first?["clientId"] as? String)
+        #expect(UUID(uuidString: id) != nil)
+        #expect(id == id.lowercased())
+        #expect(sets.last?["clientId"] as? String == id)
+        #expect(sets.first?["performedAt"] as? String == "2027-01-15T08:00:00Z")
+    }
+
+    @Test("a set still waiting keeps its id when another write succeeds in between")
+    func waitingSetKeepsIdAcrossOtherWrites() async throws {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: true)
+        let before = server.requests.count
+        // The set's answer is lost, so the set waits.
+        server.respond(nil)
+        #expect(await model.logSet(SetDraft(weight: "100", reps: "8"), entryId: 30) == false)
+        // Another write goes through: an exercise is added.
+        let withSquat = sessionJSON(entries: entryJSON(id: 30, order: 0, exercise: bench) + "," + entryJSON(id: 31, order: 1, exercise: squat))
+        server.respond { _ in .json(200, withSquat) }
+        await model.addExercise(Exercise(id: 38, name: "Back Squat", muscleGroup: .legs, custom: false))
+        // The same set, tapped again, is still the first write.
+        #expect(await model.logSet(SetDraft(weight: "100", reps: "8"), entryId: 30))
+
+        let ids = try server.requests.dropFirst(before).filter { $0.path.hasSuffix("/sets") }.map { try body($0)["clientId"] as? String }
+        #expect(ids.count == 2)
+        #expect(ids[0] != nil && ids[0] == ids[1])
+    }
+
+    @Test("after a set is saved, the next tap is a new set with a new id")
+    func newTapNewId() async throws {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: true)
+        let before = server.requests.count
+        let updated = sessionJSON(entries: entryJSON(id: 30, order: 0, exercise: bench, sets: #"{"id":101,"setNumber":1,"reps":8,"weight":100.00,"rpe":null,"completed":true}"#))
+        server.respond { _ in .json(200, updated) }
+
+        #expect(await model.logSet(SetDraft(weight: "100", reps: "8"), entryId: 30))
+        #expect(await model.logSet(SetDraft(weight: "100", reps: "8"), entryId: 30))
+
+        let ids = try server.requests.dropFirst(before).filter { $0.path.hasSuffix("/sets") }.map { try body($0)["clientId"] as? String }
+        #expect(ids.count == 2)
+        #expect(ids[0] != nil && ids[0] != ids[1])
+    }
+
+    @Test("a workout started here is finished with its start id and the time of the tap")
+    func finishSendsStartId() async throws {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: false)
+        let empty = sessionJSON()
+        server.respond { request in
+            if request.path.hasSuffix("/open") { return StubResponse(status: 204) }
+            return .json(201, empty)
+        }
+        await model.startEmptyWorkout()
+        let startId = try #require(server.requests.last { $0.method == "POST" && $0.path.hasSuffix("/workout-sessions") }.map(body)?["clientId"] as? String)
+        let finished = sessionJSON(finished: true)
+        let next = nextLiftWithDay
+        server.respond { request in request.path.hasSuffix("/finish") ? .json(200, finished) : .json(200, next) }
+
+        await model.finishWorkout()
+
+        let finish = try body(try #require(server.requests.last { $0.path.hasSuffix("/finish") }))
+        #expect(finish["clientId"] as? String == startId)
+        #expect(finish["finishedAt"] as? String == "2027-01-15T08:00:00Z")
+    }
+
+    @Test("a workout this device did not start is finished with the tap time and no id")
+    func finishWithoutStartId() async throws {
+        let server = StubServer()
+        let model = await workoutModel(server, inProgress: true)
+        let finished = sessionJSON(finished: true)
+        let next = nextLiftWithDay
+        server.respond { request in request.path.hasSuffix("/finish") ? .json(200, finished) : .json(200, next) }
+
+        await model.finishWorkout()
+
+        let finish = try body(try #require(server.requests.last { $0.path.hasSuffix("/finish") }))
+        #expect(finish["clientId"] == nil)
+        #expect(finish["finishedAt"] as? String == "2027-01-15T08:00:00Z")
     }
 
     @Test("a second tap on Log while the first is being saved sends nothing")

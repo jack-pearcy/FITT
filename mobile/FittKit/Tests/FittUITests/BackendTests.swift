@@ -718,9 +718,14 @@ struct BackendTests {
         #expect(try sent(server).line == "DELETE /api/users/10/workout-sessions/12/entries/30")
         #expect(server.requests.last?.body.isEmpty == true)
 
-        _ = try await backend.finishSession(12, userId: 10)
+        let startId = try #require(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF"))
+        _ = try await backend.finishSession(
+            12, finish: FinishSession(clientId: startId, finishedAt: Date(timeIntervalSince1970: 1_800_000_000)), userId: 10)
         #expect(try sent(server).line == "POST /api/users/10/workout-sessions/12/finish")
-        #expect(server.requests.last?.body.isEmpty == true)
+        // The finish names the workout's device id, lower-case, and the time of the tap.
+        let finishBody = try #require(try JSONSerialization.jsonObject(with: server.requests.last?.body ?? Data()) as? [String: Any])
+        #expect(finishBody["clientId"] as? String == "6f9619ff-8b86-d011-b42d-00c04fc964ff")
+        #expect(finishBody["finishedAt"] as? String == "2027-01-15T08:00:00Z")
 
         try await backend.deleteSession(12, userId: 10)
         #expect(try sent(server).line == "DELETE /api/users/10/workout-sessions/12")

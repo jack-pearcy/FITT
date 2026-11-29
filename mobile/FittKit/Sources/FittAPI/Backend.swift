@@ -269,8 +269,14 @@ public struct Backend: Sendable {
         try await send("POST", "/api/users/\(userId)/workout-sessions", body: session, authenticated: true)
     }
 
+    /// Adds an exercise with a new id. The watch calls this one.
     public func addEntry(exerciseId: Int64, sessionId: Int64, userId: Int64) async throws -> WorkoutSession {
-        try await send("POST", "/api/users/\(userId)/workout-sessions/\(sessionId)/entries", body: NewExerciseEntry(exerciseId: exerciseId), authenticated: true)
+        try await addEntry(exerciseId: exerciseId, sessionId: sessionId, userId: userId, clientId: UUID())
+    }
+
+    public func addEntry(exerciseId: Int64, sessionId: Int64, userId: Int64, clientId: UUID) async throws -> WorkoutSession {
+        try await send("POST", "/api/users/\(userId)/workout-sessions/\(sessionId)/entries",
+                       body: NewExerciseEntry(exerciseId: exerciseId, clientId: clientId), authenticated: true)
     }
 
     /// Removes an exercise from a session, along with the sets logged for it.
@@ -287,8 +293,8 @@ public struct Backend: Sendable {
     }
 
     /// Marks the session finished. Safe to repeat: the server keeps the first finish time.
-    public func finishSession(_ sessionId: Int64, userId: Int64) async throws -> WorkoutSession {
-        try await send("POST", "/api/users/\(userId)/workout-sessions/\(sessionId)/finish", body: nil as NoBody?, authenticated: true)
+    public func finishSession(_ sessionId: Int64, finish: FinishSession, userId: Int64) async throws -> WorkoutSession {
+        try await send("POST", "/api/users/\(userId)/workout-sessions/\(sessionId)/finish", body: finish, authenticated: true)
     }
 
     /// Replaces the notes of a session. The server answers with the session as stored.
