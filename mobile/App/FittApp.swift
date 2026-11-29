@@ -19,6 +19,6 @@ struct FittApp: App {
     }
 
     var body: some Scene {
-        WindowGroup { RootView(services: services) }
+        WindowGroup { RootView(services: services, restActivities: SystemRestActivities()) }
     }
 }
