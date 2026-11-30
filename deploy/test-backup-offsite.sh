@@ -18,7 +18,7 @@ WORK="$(cd "$2" && pwd -P)"
 cd "$REPO" || exit 2
 
 export DEPLOY_DIR="$REPO" COMPOSE_FILE=docker-compose.yml BACKUP_DIR="$WORK/backups"
-export KEEP_NIGHTLY_LOCAL=2 KEEP_REMOTE_DAYS=30
+export KEEP_NIGHTLY_LOCAL=2
 export RCLONE_CONFIG="$WORK/rclone.conf"
 STORE="$WORK/provider"
 mkdir -p "$BACKUP_DIR" "$STORE" "$WORK/bin" "$WORK/restore"
@@ -79,7 +79,7 @@ restored="$WORK/restore/$(basename "$local_file")"
 cmp -s "$local_file" "$restored" && ok "the restored file matches the dump byte for byte" || fail "the restored file differs"
 gzip -dc "$restored" | tail -n 1 | grep -q 'Dump completed' && ok "the restored dump is complete" || fail "the restored dump is cut short"
 
-echo "--- 5. old remote copies are removed, recent ones stay"
+echo "--- 5. the script removes nothing from the provider, however old"
 : > "$WORK/old.sql.gz"; : > "$WORK/recent.sql.gz"
 rclone copyto "$WORK/old.sql.gz" "sealed:nightly/nightly-old.sql.gz"
 rclone copyto "$WORK/recent.sql.gz" "sealed:nightly/nightly-recent.sql.gz"
@@ -89,7 +89,7 @@ sleep 1
 BACKUP_REMOTE="sealed:nightly" bash deploy/backup-offsite.sh >/dev/null 2>&1
 expect_rc "the second run succeeds" 0 $?
 listing="$(rclone lsf --files-only sealed:nightly)"
-echo "$listing" | grep -q "nightly-old"    && fail "the 40 day old copy is still there" || ok "the 40 day old copy is gone"
+echo "$listing" | grep -q "nightly-old"    && ok "the 40 day old copy stayed" || fail "the 40 day old copy was removed"
 echo "$listing" | grep -q "nightly-recent" && ok "the 5 day old copy stayed" || fail "the 5 day old copy was removed"
 
 echo "--- 6. local nightly dumps are capped, deploy dumps are left alone"
@@ -103,7 +103,7 @@ count="$(ls -1 "$BACKUP_DIR"/nightly-*.sql.gz | wc -l | tr -d ' ')"
 echo "--- 7. a failed upload removes nothing"
 before="$(rclone lsf --files-only sealed:nightly | wc -l | tr -d ' ')"
 chmod -R a-w "$STORE"
-BACKUP_REMOTE="sealed:nightly" KEEP_REMOTE_DAYS=0 bash deploy/backup-offsite.sh >/dev/null 2>&1
+BACKUP_REMOTE="sealed:nightly" bash deploy/backup-offsite.sh >/dev/null 2>&1
 rc=$?
 chmod -R u+w "$STORE"
 [ "$rc" != "0" ] && ok "the run fails when the provider refuses the file (exit $rc)" || fail "the run reported success"

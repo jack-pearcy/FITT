@@ -11,16 +11,28 @@
 #   2. dump the database, the same checked dump a deploy takes
 #   3. upload it
 #   4. confirm the upload is listed at the destination
-#   5. only then remove remote copies older than KEEP_REMOTE_DAYS
 #
-# A failure at any step stops the script with a non-zero exit, and step 5 never
-# runs after a failed upload, so old copies are never removed while new ones
-# are not arriving.
+# A failure at any step stops the script with a non-zero exit.
+#
+# THIS SCRIPT NEVER DELETES ANYTHING OFF THE SERVER. Old copies expire through
+# rules on the storage itself, so the key this server holds can add copies but
+# cannot remove them. Someone who takes over the server cannot wipe the
+# backups with it.
 #
 # ENCRYPTION. The dump holds health-related data, so the storage provider must
 # not be able to read it. rclone's "crypt" remote encrypts file contents and
 # file names on this server before anything is sent. The script checks the
 # remote's type and stops if it is anything else.
+#
+# ONE-TIME SETUP AT THE STORAGE PROVIDER (Backblaze B2), by a person:
+#
+#   1. a private bucket with Object Lock on, and a default retention of 30
+#      days, so no copy can be deleted or overwritten for its first 30 days
+#   2. a lifecycle rule on the bucket that removes copies after 31 days
+#   3. an application key limited to that bucket with listBuckets, listFiles
+#      and writeFiles only. No deleteFiles. This is the key the server uses
+#   4. for the home copy, a second key with listFiles and readFiles only, used
+#      by the Mac to pull copies down. The server never holds that key
 #
 # ONE-TIME SETUP ON THE SERVER, by a person:
 #
@@ -58,8 +70,6 @@ source "$HERE/deploy.sh"
 BACKUP_REMOTE="${BACKUP_REMOTE:-}"
 # Nightly dumps kept on the server's own disk.
 KEEP_NIGHTLY_LOCAL="${KEEP_NIGHTLY_LOCAL:-7}"
-# Remote copies older than this many days are removed after a good upload.
-KEEP_REMOTE_DAYS="${KEEP_REMOTE_DAYS:-30}"
 RCLONE="${RCLONE:-rclone}"
 
 # Stops unless the destination is a remote that encrypts before it sends.
@@ -103,11 +113,6 @@ upload_dump() {
     fi
 }
 
-# Removes remote copies past their age. Only called after a good upload.
-prune_remote() {
-    "$RCLONE" delete --min-age "${KEEP_REMOTE_DAYS}d" "$BACKUP_REMOTE"
-}
-
 offsite_main() {
     cd "$DEPLOY_DIR"
     require_encrypted_remote
@@ -124,7 +129,6 @@ offsite_main() {
     fi
 
     upload_dump "$file"
-    prune_remote
     echo "Off-server copy done: $(basename "$file") at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 
