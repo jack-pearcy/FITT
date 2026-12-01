@@ -35,6 +35,14 @@ public struct CalendarDate: Codable, Comparable, Hashable, Sendable {
         return calendar
     }
 
+    /// The Gregorian calendar in UTC. The server works out "today" in UTC, so a
+    /// rule that must agree with it to the day (the minimum age) uses this.
+    public static var utc: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? TimeZone(secondsFromGMT: 0) ?? .current
+        return calendar
+    }
+
     public var iso: String {
         String(format: "%04d-%02d-%02d", year, month, day)
     }

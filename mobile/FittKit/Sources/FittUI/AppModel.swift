@@ -297,7 +297,7 @@ public final class AppModel {
         clearErrors()
         let biometrics: Biometrics
         do {
-            biometrics = try draft.biometrics(today: CalendarDate(now()))
+            biometrics = try draft.biometrics(today: CalendarDate(now(), calendar: CalendarDate.utc))
         } catch {
             fieldErrors = error.fields
             return
@@ -380,7 +380,7 @@ public final class AppModel {
         clearErrors()
         let changed: Biometrics
         do {
-            changed = try draft.biometrics(today: CalendarDate(now()))
+            changed = try draft.biometrics(today: CalendarDate(now(), calendar: CalendarDate.utc))
         } catch {
             fieldErrors = error.fields
             return false
