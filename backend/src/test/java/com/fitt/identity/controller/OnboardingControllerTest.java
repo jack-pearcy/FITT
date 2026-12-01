@@ -14,6 +14,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -97,6 +100,24 @@ class OnboardingControllerTest {
                 .andExpect(status().isBadRequest());
 
         // @Valid blocks the request before the controller body runs.
+        verifyNoInteractions(onboardingService);
+    }
+
+    // Onboarding and the Settings edit both save through this route, so this one
+    // test covers the age floor for both. The date is far enough under 16 that the
+    // server clock's time zone cannot move it across the line.
+    @Test
+    void saveBiometrics_underFloor_answers400WithDateOfBirthErrorAndStoresNothing() throws Exception {
+        String body = VALID_BIOMETRICS_BODY.replace(
+                "1995-06-15", LocalDate.now(ZoneOffset.UTC).minusYears(10).toString());
+
+        mockMvc.perform(post("/api/users/{userId}/identity/onboarding/biometrics", USER_ID)
+                        .with(jwt().jwt(token -> token.claim("uid", USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.dateOfBirth").value("You must be at least 16 to use FITT"));
+
         verifyNoInteractions(onboardingService);
     }
 

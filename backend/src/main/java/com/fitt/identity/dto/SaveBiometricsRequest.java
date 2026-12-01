@@ -3,6 +3,7 @@ package com.fitt.identity.dto;
 import com.fitt.identity.domain.ActivityLevel;
 import com.fitt.identity.domain.BiologicalSex;
 import com.fitt.identity.domain.UnitsPreference;
+import com.fitt.identity.dto.validation.MinimumAge;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
@@ -26,6 +27,7 @@ public record SaveBiometricsRequest(
         BigDecimal weightKg,
 
         @NotNull @Past(message = "Date of birth must be in the past")
+        @MinimumAge(years = 16)
         LocalDate dateOfBirth,
 
         @NotNull BiologicalSex biologicalSex,
