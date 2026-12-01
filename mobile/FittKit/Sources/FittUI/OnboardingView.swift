@@ -56,6 +56,12 @@ struct BiometricsForm: View {
         )
     }
 
+    /// The picker stops at the youngest age FITT accepts, so an under-age date
+    /// cannot be picked at all.
+    private var latestBirthDate: Date {
+        AgeLimits.latestBirthDate(today: CalendarDate(.now)).date() ?? .now
+    }
+
     var body: some View {
         ThemedForm {
             if showsUnits {
@@ -100,7 +106,7 @@ struct BiometricsForm: View {
                 }
                 FieldError(field: "weightKg")
 
-                DatePicker("Date of birth", selection: dateOfBirth, in: ...Date.now, displayedComponents: .date)
+                DatePicker("Date of birth", selection: dateOfBirth, in: ...latestBirthDate, displayedComponents: .date)
                     .environment(\.calendar, CalendarDate.gregorian)
                     .accessibilityIdentifier("dateOfBirth")
                 FieldError(field: "dateOfBirth")

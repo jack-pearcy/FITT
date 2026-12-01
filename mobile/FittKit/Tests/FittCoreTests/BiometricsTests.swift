@@ -91,13 +91,35 @@ struct BiometricsTests {
         #expect(((try? draft.biometrics(today: today)) != nil) == accepted)
     }
 
-    @Test("yesterday is an acceptable date of birth, today is not")
+    @Test("today is not a date of birth")
     func dateOfBirthMustBePast() {
         var draft = validDraft()
-        draft.dateOfBirth = CalendarDate(year: 2026, month: 11, day: 14)
-        #expect((try? draft.biometrics(today: today)) != nil)
         draft.dateOfBirth = today
-        #expect((try? draft.biometrics(today: today)) == nil)
+        #expect(throws: ValidationFailure(fields: ["dateOfBirth": "Date of birth must be in the past"])) {
+            try draft.biometrics(today: today)
+        }
+    }
+
+    @Test("16 years old today is accepted, one day younger is not, with the server's message")
+    func minimumAge() {
+        var draft = validDraft()
+        draft.dateOfBirth = CalendarDate(year: today.year - 16, month: today.month, day: today.day)
+        #expect((try? draft.biometrics(today: today)) != nil)
+
+        draft.dateOfBirth = CalendarDate(year: today.year - 16, month: today.month, day: today.day + 1)
+        #expect(throws: ValidationFailure(fields: ["dateOfBirth": "You must be at least 16 to use FITT"])) {
+            try draft.biometrics(today: today)
+        }
+    }
+
+    @Test("the latest birth date is the same day 16 years back, and 29 February with no match becomes 28 February")
+    func latestBirthDate() {
+        #expect(AgeLimits.latestBirthDate(today: CalendarDate(year: 2026, month: 11, day: 15))
+                == CalendarDate(year: 2010, month: 11, day: 15))
+        #expect(AgeLimits.latestBirthDate(today: CalendarDate(year: 2028, month: 2, day: 29))
+                == CalendarDate(year: 2012, month: 2, day: 29))
+        #expect(AgeLimits.latestBirthDate(today: CalendarDate(year: 2116, month: 2, day: 29))
+                == CalendarDate(year: 2100, month: 2, day: 28))
     }
 
     @Test("encodes the field names and enum tokens the server expects")

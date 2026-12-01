@@ -69,6 +69,25 @@ public enum BodyLimits {
     public static let weightKg: ClosedRange<Decimal> = 20...700
 }
 
+/// The youngest age FITT accepts, matching the server's `@MinimumAge(years = 16)`
+/// on the biometrics request, so the form refuses what the server would.
+public enum AgeLimits {
+    public static let minimumYears = 16
+
+    /// The latest date of birth that is old enough on `today`: the same day
+    /// `minimumYears` earlier. A 29 February with no match that year becomes
+    /// 28 February, as Java's `LocalDate.minusYears` does on the server.
+    public static func latestBirthDate(today: CalendarDate) -> CalendarDate {
+        let calendar = CalendarDate.gregorian
+        guard let start = today.date(in: calendar),
+              let latest = calendar.date(byAdding: .year, value: -minimumYears, to: start)
+        else {
+            return CalendarDate(year: today.year - minimumYears, month: today.month, day: min(today.day, 28))
+        }
+        return CalendarDate(latest, calendar: calendar)
+    }
+}
+
 /// The biometrics form as typed. `biometrics(today:)` turns it into a request
 /// or reports which fields are wrong, so the screen holds no rules of its own.
 public struct BiometricsDraft: Equatable, Sendable {
@@ -126,6 +145,8 @@ public struct BiometricsDraft: Equatable, Sendable {
         }
         if dateOfBirth >= today {
             problems["dateOfBirth"] = "Date of birth must be in the past"
+        } else if dateOfBirth > AgeLimits.latestBirthDate(today: today) {
+            problems["dateOfBirth"] = "You must be at least \(AgeLimits.minimumYears) to use FITT"
         }
         if sex == nil {
             problems["biologicalSex"] = "Choose one"
