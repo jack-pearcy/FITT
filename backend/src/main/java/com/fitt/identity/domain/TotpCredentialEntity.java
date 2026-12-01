@@ -95,13 +95,25 @@ public class TotpCredentialEntity {
         this.lockedUntil = null;
     }
 
-    // After maxFailures wrong codes in a row, no code is accepted for lockFor.
-    // The count starts again afterwards, so the lock repeats, it does not grow.
-    public void recordFailure(Instant now, int maxFailures, Duration lockFor) {
+    // Wrong codes in a row past the ceiling: a six-digit code is no longer
+    // accepted, only a recovery code, until a success clears the count.
+    public boolean isPastCeiling(int ceiling) {
+        return failedAttempts >= ceiling;
+    }
+
+    // The count of wrong codes in a row is kept across locks; only a success
+    // clears it. Each time it reaches a multiple of maxFailures, no code is
+    // accepted for lockFor, doubled for every earlier full round and capped at
+    // maxLock: with 5 and 15 minutes that is 15, 30, 60, 120 minutes and on, up
+    // to the cap.
+    public void recordFailure(Instant now, int maxFailures, Duration lockFor, Duration maxLock) {
         this.failedAttempts++;
-        if (this.failedAttempts >= maxFailures) {
-            this.lockedUntil = now.plus(lockFor);
-            this.failedAttempts = 0;
+        if (this.failedAttempts % maxFailures == 0) {
+            int earlierRounds = this.failedAttempts / maxFailures - 1;
+            // Past 2^20 rounds every sane cap is long reached; the limit only
+            // keeps the shift and the multiplication from overflowing.
+            Duration grown = lockFor.multipliedBy(1L << Math.min(earlierRounds, 20));
+            this.lockedUntil = now.plus(grown.compareTo(maxLock) > 0 ? maxLock : grown);
         }
     }
 }
