@@ -38,6 +38,20 @@ struct SettingsTests {
         server.requests.dropFirst(count).map { "\($0.method) \($0.path)" }
     }
 
+    // MARK: Site links
+
+    @Test("the privacy and support links point at the public site pages")
+    func siteLinks() {
+        for link in [SiteLinks.privacy, SiteLinks.support] {
+            #expect(link.scheme == "https")
+            #expect(link.host() == "fittapp.dev")
+        }
+        #expect(SiteLinks.privacy.path() == "/privacy")
+        #expect(SiteLinks.support.path() == "/support")
+        #expect(SiteLinks.privacy.absoluteString == "https://fittapp.dev/privacy")
+        #expect(SiteLinks.support.absoluteString == "https://fittapp.dev/support")
+    }
+
     // MARK: Backend
 
     @Test("biometrics are read from the biometrics route")
