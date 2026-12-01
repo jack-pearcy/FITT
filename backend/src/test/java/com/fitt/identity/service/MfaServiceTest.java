@@ -177,7 +177,8 @@ class MfaServiceTest {
 
         assertThat(redeem(nextCode())).isEqualTo(USER_ID);
 
-        // Back to the first round: four misses do not lock, the fifth locks for 15.
+        // Back to the first round: four misses do not lock, and a success clears them.
+        // A new run of five then locks for 15 minutes, not the doubled 30.
         wrong(4);
         assertThat(redeem(nextCode())).isEqualTo(USER_ID);
         wrong(5);
