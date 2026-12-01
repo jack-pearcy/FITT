@@ -314,6 +314,23 @@ class MfaFlowTest {
     }
 
     @Test
+    void aSecondRoundOfWrongCodes_locksForTwiceAsLong() throws Exception {
+        Protected user = protectedAccount();
+        for (int i = 0; i < 5; i++) {
+            secondStep(challenge(user.account()), wrongCode(user.secret())).andExpect(status().isBadRequest());
+        }
+        clock.advance(Duration.ofMinutes(15));
+
+        for (int i = 0; i < 5; i++) {
+            secondStep(challenge(user.account()), wrongCode(user.secret())).andExpect(status().isBadRequest());
+        }
+
+        secondStep(challenge(user.account()), currentCode(user.secret()))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", String.valueOf(Duration.ofMinutes(30).toSeconds())));
+    }
+
+    @Test
     void aCorrectCode_clearsTheCountOfWrongOnes() throws Exception {
         Protected user = protectedAccount();
         String wrong = wrongCode(user.secret());

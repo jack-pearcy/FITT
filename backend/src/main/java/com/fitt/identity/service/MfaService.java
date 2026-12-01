@@ -62,10 +62,22 @@ public class MfaService {
     private static final int CHALLENGE_TOKEN_BYTES = 32;
     private static final Duration CHALLENGE_LIFETIME = Duration.ofMinutes(5);
 
-    // Five wrong codes in a row, then a quarter of an hour of nothing. At that
-    // pace a six-digit code survives guessing for years.
+    // Five wrong codes in a row lock the second step for a quarter of an hour.
+    // The count is kept across locks, and each further five doubles the lock
+    // (30, 60, 120 minutes and on) up to a day. At the fiftieth wrong code in a
+    // row six digits stop being accepted at all, and only a recovery code gets
+    // in, until a success clears the count.
+    //
+    // The real bound: someone holding the password gets at most 50 guesses at
+    // six digits per account, ever, short of a success by the real user. Three
+    // codes are accepted at any moment (one step either side), so each guess
+    // hits about 3 times in a million and all 50 together about 1 in 6,700.
+    // Reaching the fiftieth takes over three days of waiting out locks. The
+    // price is that such a guesser can push the real user onto a recovery code.
     private static final int MAX_FAILURES = 5;
     private static final Duration LOCK_FOR = Duration.ofMinutes(15);
+    private static final Duration MAX_LOCK = Duration.ofHours(24);
+    private static final int TOTP_CEILING = 50;
 
     private static final String ISSUER = "FITT";
 
@@ -238,19 +250,31 @@ public class MfaService {
     }
 
     // Six digits is a code from the app. Anything else is tried as a recovery
-    // code. Either way a miss is counted and a hit clears the count.
+    // code. Either way a miss is counted and a hit clears the count. Every
+    // route that takes a code after sign-up (sign-in, turning it off, new
+    // recovery codes) comes through here, so the lock and the ceiling hold on
+    // all of them.
     private void verifySecondStep(TotpCredentialEntity credential, String rawCode, Instant now) {
         if (credential.isLockedAt(now)) {
             throw new MfaLockedException(credential.secondsUntilUnlocked(now));
         }
 
         String code = normalize(rawCode);
-        boolean accepted = code.matches("\\d{" + Totp.DIGITS + "}")
+        boolean sixDigits = code.matches("\\d{" + Totp.DIGITS + "}");
+        if (sixDigits && credential.isPastCeiling(TOTP_CEILING)) {
+            // The same answer as a lock, and not counted: the code is never
+            // checked, so the reply says nothing about whether it was right.
+            // There is no time after which six digits work again, so the wait
+            // offered is the longest lock.
+            throw new MfaLockedException(MAX_LOCK.toSeconds());
+        }
+
+        boolean accepted = sixDigits
                 ? totpMatches(credential, code, now)
                 : recoveryCodeMatches(credential.getUserId(), code, now);
 
         if (!accepted) {
-            credential.recordFailure(now, MAX_FAILURES, LOCK_FOR);
+            credential.recordFailure(now, MAX_FAILURES, LOCK_FOR, MAX_LOCK);
             if (credential.isLockedAt(now)) {
                 log.warn("Two-step sign-in locked for user {} after repeated wrong codes", credential.getUserId());
             }
