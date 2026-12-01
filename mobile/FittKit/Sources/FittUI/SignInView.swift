@@ -103,6 +103,12 @@ struct SignInView: View {
                     .disabled(!canSubmit)
                     .accessibilityIdentifier("submit")
 
+                    // A plain link to the notice, with no claim that the user agrees to it.
+                    if mode == .createAccount {
+                        SiteLinkRow(title: "Read the Privacy Policy", destination: SiteLinks.privacy)
+                            .accessibilityIdentifier("privacyPolicy")
+                    }
+
                     Button(mode == .signIn ? "Create an account" : "I already have an account") {
                         mode = mode == .signIn ? .createAccount : .signIn
                         confirmation = ""
