@@ -573,6 +573,15 @@ private struct AccountView: View {
                 }
 
                 Section {
+                    SiteLinkRow(title: "Privacy Policy", destination: SiteLinks.privacy)
+                        .accessibilityIdentifier("privacyPolicy")
+                    SiteLinkRow(title: "Support", destination: SiteLinks.support)
+                        .accessibilityIdentifier("support")
+                } header: {
+                    Text("About").sectionLabel()
+                }
+
+                Section {
                     NavigationLink("Delete Account") {
                         DeleteAccountView()
                     }
