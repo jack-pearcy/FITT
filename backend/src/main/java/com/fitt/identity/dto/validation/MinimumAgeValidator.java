@@ -37,6 +37,7 @@ public class MinimumAgeValidator implements ConstraintValidator<MinimumAge, Loca
         LocalDate today = LocalDate.now(clock);
         // Today or later is @Past's error to give. Answering here too would put two
         // messages on the field, and the error map would keep whichever came first.
+        // ClockConfig gives @Past this same clock, so the two agree on the day.
         if (dateOfBirth == null || !dateOfBirth.isBefore(today)) {
             return true;
         }

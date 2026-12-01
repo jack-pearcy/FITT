@@ -61,8 +61,8 @@ class RequestDtoValidationTest {
         assertThat(VALIDATOR.validate(biometrics("180", "80", LocalDate.now().plusDays(1)))).isNotEmpty();
     }
 
-    // A validator whose @MinimumAge check reads a fixed day, the way Spring hands the
-    // validator the app Clock bean. Today is 2026-11-30 for these tests.
+    // A validator whose @Past and @MinimumAge checks both read a fixed day, the way
+    // Spring hands the validator the app Clock bean. Today is 2026-11-30 for these tests.
     private static Validator validatorOn(LocalDate today) {
         Clock fixed = Clock.fixed(today.atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
         ConstraintValidatorFactory defaults =
@@ -83,6 +83,7 @@ class RequestDtoValidationTest {
         };
         return Validation.byDefaultProvider().configure()
                 .constraintValidatorFactory(withClock)
+                .clockProvider(() -> fixed)
                 .buildValidatorFactory()
                 .getValidator();
     }
@@ -96,6 +97,19 @@ class RequestDtoValidationTest {
 
         assertThat(violations).extracting(v -> v.getPropertyPath().toString(), ConstraintViolation::getMessage)
                 .containsExactly(tuple("dateOfBirth", "You must be at least 16 to use FITT"));
+    }
+
+    // Today or later gets only @Past's message. A second @MinimumAge message on the
+    // same field would make the client's error text depend on which one came first.
+    @Test
+    void dateOfBirth_todayOrFuture_getsOnlyThePastMessage() {
+        Validator onFixedDay = validatorOn(LocalDate.of(2026, 11, 30));
+
+        for (LocalDate dob : new LocalDate[] {LocalDate.of(2026, 11, 30), LocalDate.of(2026, 12, 1)}) {
+            assertThat(onFixedDay.validate(biometrics("180", "80", dob)))
+                    .extracting(v -> v.getPropertyPath().toString(), ConstraintViolation::getMessage)
+                    .containsExactly(tuple("dateOfBirth", "Date of birth must be in the past"));
+        }
     }
 
     @Test
