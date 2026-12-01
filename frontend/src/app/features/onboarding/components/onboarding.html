@@ -53,8 +53,13 @@
     @if (currentStep() === 3) {
       <h2>When were you born?</h2>
       <div class="field" [formGroup]="biometricsForm">
-        <input type="date" formControlName="dateOfBirth" />
+        <input type="date" formControlName="dateOfBirth" [max]="latestBirthDate" />
       </div>
+      @if (biometricsForm.controls.dateOfBirth.hasError('minimumAge')) {
+        <p class="form-error">You must be at least {{ minimumAgeYears }} to use FITT.</p>
+      } @else {
+        <p class="helper">You must be at least {{ minimumAgeYears }} to use FITT.</p>
+      }
     }
 
     @if (currentStep() === 4) {

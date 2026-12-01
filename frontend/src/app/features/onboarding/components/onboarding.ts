@@ -10,6 +10,7 @@ import {
   GoalDirection,
   UnitsPreference
 } from '../models/onboarding.model';
+import { MINIMUM_AGE_YEARS, latestBirthDate, minimumAge } from '../minimum-age';
 
 const TOTAL_STEPS     = 10;
 const BIOMETRICS_LAST = 5;
@@ -36,12 +37,16 @@ export class OnboardingComponent {
 
   readonly totalSteps = TOTAL_STEPS;
 
+  // The date input stops at the youngest age FITT accepts.
+  readonly latestBirthDate = latestBirthDate();
+  readonly minimumAgeYears = MINIMUM_AGE_YEARS;
+
   // All biometrics fields are required so nonNullable is correct here.
   biometricsForm = this.fb.nonNullable.group({
     unitsPreference: ['' as UnitsPreference, Validators.required],
     height:          [0, [Validators.required, Validators.min(1)]],
     weight:          [0, [Validators.required, Validators.min(1)]],
-    dateOfBirth:     ['',                     Validators.required],
+    dateOfBirth:     ['',                     [Validators.required, minimumAge()]],
     biologicalSex:   ['' as BiologicalSex,   Validators.required],
     activityLevel:   ['' as ActivityLevel,   Validators.required],
   });
