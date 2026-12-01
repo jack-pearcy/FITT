@@ -343,6 +343,10 @@ class MfaFlowTest {
         secondStep(challenge(user.account()), currentCode(user.secret()))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Retry-After", String.valueOf(Duration.ofHours(24).toSeconds())));
+        // A wrong code gets the same answer, so the reply says nothing about which was right.
+        secondStep(challenge(user.account()), wrongCode(user.secret()))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", String.valueOf(Duration.ofHours(24).toSeconds())));
         secondStep(challenge(user.account()), user.recoveryCodes().get(0)).andExpect(status().isOk());
     }
 

@@ -150,6 +150,25 @@ class MfaServiceTest {
     }
 
     @Test
+    void aWrongCodePastTheCeiling_getsTheSameAnswerAsARightOne_andIsNotCounted() {
+        for (int round = 0; round < 10; round++) {
+            wrong(5);
+            clock.advance(Duration.ofHours(24));
+        }
+
+        // Wrong six digits get the same refusal as right ones, so the reply
+        // never says which guess was right.
+        for (int i = 0; i < 6; i++) {
+            assertThatThrownBy(() -> redeem(wrongCode()))
+                    .isInstanceOfSatisfying(MfaLockedException.class, locked ->
+                            assertThat(locked.getRetryAfterSeconds()).isEqualTo(Duration.ofHours(24).toSeconds()));
+        }
+
+        // The wrong codes started no new lock, so a recovery code goes straight in.
+        assertThat(redeem(RECOVERY_CODE)).isEqualTo(USER_ID);
+    }
+
+    @Test
     void success_resetsCountAndLock() {
         wrong(5);
         clock.advance(Duration.ofMinutes(15));
