@@ -314,6 +314,43 @@ class MfaFlowTest {
     }
 
     @Test
+    void lockedAccount_answers429WithRetryAfter() throws Exception {
+        Protected user = protectedAccount();
+        for (int i = 0; i < 5; i++) {
+            secondStep(challenge(user.account()), wrongCode(user.secret())).andExpect(status().isBadRequest());
+        }
+        clock.advance(Duration.ofMinutes(15));
+
+        for (int i = 0; i < 5; i++) {
+            secondStep(challenge(user.account()), wrongCode(user.secret())).andExpect(status().isBadRequest());
+        }
+
+        secondStep(challenge(user.account()), currentCode(user.secret()))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", String.valueOf(Duration.ofMinutes(30).toSeconds())));
+    }
+
+    @Test
+    void pastFiftyWrongCodes_aCorrectCodeAnswers429WithTheLongestWait() throws Exception {
+        Protected user = protectedAccount();
+        for (int round = 0; round < 10; round++) {
+            for (int i = 0; i < 5; i++) {
+                secondStep(challenge(user.account()), wrongCode(user.secret())).andExpect(status().isBadRequest());
+            }
+            clock.advance(Duration.ofHours(24));
+        }
+
+        secondStep(challenge(user.account()), currentCode(user.secret()))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", String.valueOf(Duration.ofHours(24).toSeconds())));
+        // A wrong code gets the same answer, so the reply says nothing about which was right.
+        secondStep(challenge(user.account()), wrongCode(user.secret()))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", String.valueOf(Duration.ofHours(24).toSeconds())));
+        secondStep(challenge(user.account()), user.recoveryCodes().get(0)).andExpect(status().isOk());
+    }
+
+    @Test
     void aCorrectCode_clearsTheCountOfWrongOnes() throws Exception {
         Protected user = protectedAccount();
         String wrong = wrongCode(user.secret());
