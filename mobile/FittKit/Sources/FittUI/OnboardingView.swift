@@ -57,9 +57,10 @@ struct BiometricsForm: View {
     }
 
     /// The picker stops at the youngest age FITT accepts, so an under-age date
-    /// cannot be picked at all.
+    /// cannot be picked at all. Today is the UTC day, as on the server; the
+    /// bound is then shown as that calendar day in the device's own calendar.
     private var latestBirthDate: Date {
-        AgeLimits.latestBirthDate(today: CalendarDate(.now)).date() ?? .now
+        AgeLimits.latestBirthDate(today: CalendarDate(.now, calendar: CalendarDate.utc)).date() ?? .now
     }
 
     var body: some View {

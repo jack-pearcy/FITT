@@ -112,6 +112,18 @@ struct BiometricsTests {
         }
     }
 
+    @Test("today for the age rule is the UTC day, so it agrees with the server ahead of and behind UTC")
+    func ageDayIsUTC() throws {
+        // 1 December 2026 at 03:30 UTC: still 30 November in Los Angeles, already 1 December in Sydney.
+        let instant = try #require(CalendarDate.utc.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 3, minute: 30)))
+        #expect(CalendarDate(instant, calendar: CalendarDate.utc) == CalendarDate(year: 2026, month: 12, day: 1))
+        var losAngeles = CalendarDate.utc
+        losAngeles.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        #expect(CalendarDate(instant, calendar: losAngeles) == CalendarDate(year: 2026, month: 11, day: 30))
+        #expect(AgeLimits.latestBirthDate(today: CalendarDate(instant, calendar: CalendarDate.utc))
+                == CalendarDate(year: 2010, month: 12, day: 1))
+    }
+
     @Test("the latest birth date is the same day 16 years back, and 29 February with no match becomes 28 February")
     func latestBirthDate() {
         #expect(AgeLimits.latestBirthDate(today: CalendarDate(year: 2026, month: 11, day: 15))

@@ -77,8 +77,10 @@ public enum AgeLimits {
     /// The latest date of birth that is old enough on `today`: the same day
     /// `minimumYears` earlier. A 29 February with no match that year becomes
     /// 28 February, as Java's `LocalDate.minusYears` does on the server.
+    /// `today` should be the UTC day (`CalendarDate(now, calendar: CalendarDate.utc)`),
+    /// since the server checks against UTC and the two must agree to the day.
     public static func latestBirthDate(today: CalendarDate) -> CalendarDate {
-        let calendar = CalendarDate.gregorian
+        let calendar = CalendarDate.utc
         guard let start = today.date(in: calendar),
               let latest = calendar.date(byAdding: .year, value: -minimumYears, to: start)
         else {
