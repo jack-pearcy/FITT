@@ -254,10 +254,14 @@ struct SettingsTests {
         let metricJSON = metricJSON
         server.respond { _ in .json(200, metricJSON) }
 
-        // The task is cancelled before it first runs, as SwiftUI cancels the
-        // task of a screen that has gone away.
-        let task = Task { await model.loadBiometrics() }
-        task.cancel()
+        // The task is cancelled before the load runs, as SwiftUI cancels the
+        // task of a screen that has gone away. It cancels itself first thing:
+        // cancelling from outside races the task, which on a busy runner can
+        // start and finish the load before the cancel lands.
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await model.loadBiometrics()
+        }
         await task.value
 
         #expect(model.errorMessage == nil)
