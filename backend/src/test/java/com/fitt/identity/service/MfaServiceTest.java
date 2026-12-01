@@ -85,7 +85,7 @@ class MfaServiceTest {
     }
 
     @Test
-    void fiveWrongCodes_lockForFifteenMinutes() {
+    void fiveWrongCodes_lockFor15Minutes() {
         wrong(5);
 
         assertLockedFor(Duration.ofMinutes(15));
@@ -94,7 +94,7 @@ class MfaServiceTest {
     }
 
     @Test
-    void theNextFiveWrongCodes_lockForThirtyMinutes() {
+    void nextFiveWrongCodes_lockFor30Minutes() {
         wrong(5);
         clock.advance(Duration.ofMinutes(15));
 
@@ -106,7 +106,7 @@ class MfaServiceTest {
     }
 
     @Test
-    void theLockDoublesEachRound_andStopsGrowingAtTwentyFourHours() {
+    void lockGrowthIsCapped() {
         long[] minutes = {15, 30, 60, 120, 240, 480, 960, 1440, 1440};
         for (long expected : minutes) {
             wrong(5);
@@ -116,15 +116,19 @@ class MfaServiceTest {
     }
 
     @Test
-    void pastFiftyWrongCodes_aCorrectCodeIsRefused_butARecoveryCodeWorks() {
+    void afterCeiling_correctTotpIsRefused_recoveryCodeWorks() {
         for (int round = 0; round < 10; round++) {
             wrong(5);
             clock.advance(Duration.ofHours(24));
         }
 
-        // The lock has run out, but six digits are no longer enough.
-        assertThatThrownBy(() -> redeem(nextCode())).isInstanceOf(MfaLockedException.class);
-        assertThatThrownBy(() -> redeem(nextCode())).isInstanceOf(MfaLockedException.class);
+        // The lock has run out, but six digits are no longer enough. The wait
+        // offered is the longest lock, since no wait brings them back.
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> redeem(nextCode()))
+                    .isInstanceOfSatisfying(MfaLockedException.class, locked ->
+                            assertThat(locked.getRetryAfterSeconds()).isEqualTo(Duration.ofHours(24).toSeconds()));
+        }
 
         assertThat(redeem(RECOVERY_CODE)).isEqualTo(USER_ID);
         // The success cleared everything: the app's code works again.
@@ -146,7 +150,7 @@ class MfaServiceTest {
     }
 
     @Test
-    void aSuccess_resetsTheCountAndTheLock() {
+    void success_resetsCountAndLock() {
         wrong(5);
         clock.advance(Duration.ofMinutes(15));
         wrong(5);

@@ -72,8 +72,13 @@ public class MfaService {
     // six digits per account, ever, short of a success by the real user. Three
     // codes are accepted at any moment (one step either side), so each guess
     // hits about 3 times in a million and all 50 together about 1 in 6,700.
-    // Reaching the fiftieth takes over three days of waiting out locks. The
-    // price is that such a guesser can push the real user onto a recovery code.
+    // Reaching the fiftieth takes over three days of waiting out locks.
+    //
+    // The price: the same guesser can keep the real user out. Wrong recovery
+    // codes still count past the ceiling, so once the lock is at its cap five
+    // wrong tries a day renew the 24-hour lock, and while it runs no code
+    // works, recovery codes included. That shuts sign-in, turning this off and
+    // new recovery codes alike, until the guesser stops or the password changes.
     private static final int MAX_FAILURES = 5;
     private static final Duration LOCK_FOR = Duration.ofMinutes(15);
     private static final Duration MAX_LOCK = Duration.ofHours(24);

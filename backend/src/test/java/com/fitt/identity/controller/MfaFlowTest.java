@@ -314,7 +314,7 @@ class MfaFlowTest {
     }
 
     @Test
-    void aSecondRoundOfWrongCodes_locksForTwiceAsLong() throws Exception {
+    void lockedAccount_answers429WithRetryAfter() throws Exception {
         Protected user = protectedAccount();
         for (int i = 0; i < 5; i++) {
             secondStep(challenge(user.account()), wrongCode(user.secret())).andExpect(status().isBadRequest());
@@ -328,6 +328,22 @@ class MfaFlowTest {
         secondStep(challenge(user.account()), currentCode(user.secret()))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Retry-After", String.valueOf(Duration.ofMinutes(30).toSeconds())));
+    }
+
+    @Test
+    void pastFiftyWrongCodes_aCorrectCodeAnswers429WithTheLongestWait() throws Exception {
+        Protected user = protectedAccount();
+        for (int round = 0; round < 10; round++) {
+            for (int i = 0; i < 5; i++) {
+                secondStep(challenge(user.account()), wrongCode(user.secret())).andExpect(status().isBadRequest());
+            }
+            clock.advance(Duration.ofHours(24));
+        }
+
+        secondStep(challenge(user.account()), currentCode(user.secret()))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", String.valueOf(Duration.ofHours(24).toSeconds())));
+        secondStep(challenge(user.account()), user.recoveryCodes().get(0)).andExpect(status().isOk());
     }
 
     @Test
