@@ -37,6 +37,7 @@ class LoginAttemptConcurrencyTest {
 
     @Autowired private LoginAttemptService loginAttempts;
     @Autowired private IdentityAuthService authService;
+    @Autowired private AccountService accountService;
     @Autowired private UserRepository userRepository;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private DataSource dataSource;
@@ -73,8 +74,8 @@ class LoginAttemptConcurrencyTest {
         Long id = newAccount("race-" + UUID.randomUUID() + "@example.com");
         for (int round = 1; round <= 2; round++) {
             List<Boolean> open = together(List.of(
-                    () -> loginAttempts.claimAttempt(id),
-                    () -> loginAttempts.claimAttempt(id)));
+                    () -> loginAttempts.claimAttempt(id).isOpen(),
+                    () -> loginAttempts.claimAttempt(id).isOpen()));
 
             assertThat(open).containsOnly(true);
             assertThat(userRepository.findById(id).orElseThrow().getFailedLogins()).isEqualTo(round * 2);
@@ -85,12 +86,12 @@ class LoginAttemptConcurrencyTest {
     void pastTheFourthMiss_onlyOneTryOfABurstIsLetThrough() throws Exception {
         Long id = newAccount("burst-" + UUID.randomUUID() + "@example.com");
         for (int i = 0; i < 4; i++) {
-            assertThat(loginAttempts.claimAttempt(id)).isTrue();
+            assertThat(loginAttempts.claimAttempt(id).isOpen()).isTrue();
         }
 
         List<Callable<Boolean>> burst = new ArrayList<>();
         for (int i = 0; i < 11; i++) {
-            burst.add(() -> loginAttempts.claimAttempt(id));
+            burst.add(() -> loginAttempts.claimAttempt(id).isOpen());
         }
         List<Boolean> open = together(burst);
 
@@ -107,7 +108,7 @@ class LoginAttemptConcurrencyTest {
         String email = "inflight-" + UUID.randomUUID() + "@example.com";
         Long id = newAccount(email);
         for (int i = 0; i < 5; i++) {
-            assertThat(loginAttempts.claimAttempt(id)).isTrue();
+            assertThat(loginAttempts.claimAttempt(id).isOpen()).isTrue();
         }
 
         assertThatThrownBy(() -> authService.login(email, RIGHT)).isInstanceOf(BadCredentialsException.class);
@@ -136,5 +137,30 @@ class LoginAttemptConcurrencyTest {
         }
 
         assertThat(together(changes)).containsOnly(true);
+    }
+
+    // Two deletes sent together with the right password. The second can read
+    // the account before the first commits, then wait on the first one's row
+    // to count its try, and find the row gone. That is the work already done,
+    // not a locked account, so neither may answer with a wrong password.
+    @Test
+    void twoDeletesAtOnce_withTheRightPassword_neitherSaysTheWrongPassword() throws Exception {
+        Long id = newAccount("delete-race-" + UUID.randomUUID() + "@example.com");
+
+        List<String> outcomes = together(List.of(
+                () -> deleteOutcome(id),
+                () -> deleteOutcome(id)));
+
+        assertThat(outcomes).containsOnly("deleted");
+        assertThat(userRepository.existsById(id)).isFalse();
+    }
+
+    private String deleteOutcome(Long id) {
+        try {
+            accountService.deleteAccount(id, RIGHT);
+            return "deleted";
+        } catch (IncorrectPasswordException wrong) {
+            return "wrong password";
+        }
     }
 }

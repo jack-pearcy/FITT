@@ -10,6 +10,7 @@ import com.fitt.identity.service.exception.MfaChallengeException;
 import com.fitt.shared.properties.JwtProperties;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -96,23 +97,38 @@ public class IdentityAuthService {
     // lock. A locked account still runs the full check, so it takes as long as
     // any other answer, and is then refused with the same failure a wrong
     // password gets, whatever the password was. An unknown email has no row,
-    // so nothing is counted for it.
+    // so nothing is counted for it. A try that fails for any other reason than
+    // a wrong password, such as a lost database connection, is given back: the
+    // count is of wrong passwords, and an outage must not lock anyone out.
     public LoginResult login(String email, String password) {
         String normalized = normalizeEmail(email);
         Long knownId = userRepository.findIdByEmail(normalized).orElse(null);
-        boolean open = knownId == null || loginAttempts.claimAttempt(knownId);
+        LoginAttemptService.Claim claim = knownId == null ? null : loginAttempts.claimAttempt(knownId);
 
-        Authentication auth = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(normalized, password));
-        if (!open) {
-            throw LoginAttemptService.badCredentials();
+        UserEntity user;
+        try {
+            Authentication auth = authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(normalized, password));
+            if (claim != null && !claim.isOpen()) {
+                throw loginAttempts.badCredentials();
+            }
+            if (!(auth.getPrincipal() instanceof UserEntity principal)) {
+                throw new IllegalStateException("unexpected principal type after authentication");
+            }
+            user = principal;
+            loginAttempts.recordSuccess(user.getId());
+        } catch (BadCredentialsException wrongPassword) {
+            throw wrongPassword;
+        } catch (RuntimeException notAWrongPassword) {
+            if (claim != null) {
+                try {
+                    loginAttempts.giveBack(claim);
+                } catch (RuntimeException alsoFailed) {
+                    notAWrongPassword.addSuppressed(alsoFailed);
+                }
+            }
+            throw notAWrongPassword;
         }
-
-        Object principal = auth.getPrincipal();
-        if (!(principal instanceof UserEntity user)) {
-            throw new IllegalStateException("unexpected principal type after authentication");
-        }
-        loginAttempts.recordSuccess(user.getId());
 
         if (mfaService.isRequiredAtLogin(user.getId())) {
             return LoginResult.needsSecondStep(mfaService.startChallenge(user.getId()));
@@ -171,8 +187,10 @@ public class IdentityAuthService {
         UserEntity user = userRepository.findById(userId)
                 .orElseThrow(() -> new AccessDeniedException("access denied"));
 
-        if (!loginAttempts.passwordMatches(user, currentPassword)) {
-            throw new IncorrectPasswordException("currentPassword");
+        switch (loginAttempts.checkPassword(user, currentPassword)) {
+            case ACCOUNT_GONE -> throw new AccessDeniedException("access denied");
+            case WRONG -> throw new IncorrectPasswordException("currentPassword");
+            case RIGHT -> { }
         }
         if (passwordEncoder.matches(newPassword, user.getPassword())) {
             throw new IllegalArgumentException("New password must be different from the current one");

@@ -61,9 +61,14 @@ public class AccountService {
             return;
         }
 
-        UserEntity user = found.get();
-        if (!loginAttempts.passwordMatches(user, password)) {
-            throw new IncorrectPasswordException("password");
+        switch (loginAttempts.checkPassword(found.get(), password)) {
+            case ACCOUNT_GONE -> {
+                // The same second request, when the first deleted the row while
+                // this one waited to count its try. The work is done.
+                return;
+            }
+            case WRONG -> throw new IncorrectPasswordException("password");
+            case RIGHT -> { }
         }
 
         // The other contexts first, then identity's own rows, then the user row last

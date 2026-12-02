@@ -1,7 +1,9 @@
 package com.fitt.identity.repository;
 
 import com.fitt.identity.domain.UserEntity;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -19,8 +21,10 @@ public interface UserRepository extends JpaRepository<UserEntity, Long> {
     @Query("select u.id from UserEntity u where u.email = :email")
     Optional<Long> findIdByEmail(@Param("email") String email);
 
-    @Query("select u.loginLockedUntil from UserEntity u where u.id = :id")
-    Optional<Instant> findLoginLockedUntil(@Param("id") Long id);
+    // Reads the row with a write lock, so it sees the latest committed state,
+    // a delete included, and not the snapshot of an earlier read.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<UserEntity> findForUpdateById(Long id);
 
     @Query("select u.failedLogins from UserEntity u where u.id = :id")
     Optional<Integer> findFailedLogins(@Param("id") Long id);
@@ -36,6 +40,18 @@ public interface UserRepository extends JpaRepository<UserEntity, Long> {
     @Modifying
     @Query("update UserEntity u set u.loginLockedUntil = :until where u.id = :id")
     void lockLoginUntil(@Param("id") Long id, @Param("until") Instant until);
+
+    // Takes back one claimed miss.
+    @Modifying
+    @Query("update UserEntity u set u.failedLogins = u.failedLogins - 1 where u.id = :id and u.failedLogins > 0")
+    void takeBackLoginAttempt(@Param("id") Long id);
+
+    // Replaces the lock only if it is still the one :expected names.
+    @Modifying
+    @Query("update UserEntity u set u.loginLockedUntil = :replacement"
+            + " where u.id = :id and u.loginLockedUntil = :expected")
+    void replaceLoginLock(@Param("id") Long id, @Param("expected") Instant expected,
+            @Param("replacement") Instant replacement);
 
     @Modifying
     @Query("update UserEntity u set u.failedLogins = 0, u.loginLockedUntil = null"

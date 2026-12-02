@@ -1,5 +1,6 @@
 package com.fitt.identity.controller;
 
+import com.fitt.identity.domain.UserEntity;
 import com.fitt.identity.repository.UserRepository;
 import com.fitt.identity.service.AuthTokens;
 import com.fitt.identity.service.IdentityAuthService;
@@ -471,6 +472,58 @@ class MfaFlowTest {
                 .andExpect(jsonPath("$.properties.errors.password").value("Password is incorrect"));
         assertThat(rowsFor(account.id())).isZero();
         login(account).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void setup_theRightPasswordClearsEarlierMisses() throws Exception {
+        Account account = register();
+
+        setup(account, "not-the-password-1").andExpect(status().isBadRequest());
+        setup(account, "not-the-password-2").andExpect(status().isBadRequest());
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(2);
+
+        setup(account, account.password()).andExpect(status().isOk());
+
+        UserEntity after = userRepository.findById(account.id()).orElseThrow();
+        assertThat(after.getFailedLogins()).isZero();
+        assertThat(after.getLoginLockedUntil()).isNull();
+    }
+
+    // Turning it off and new recovery codes keep a wrong code from rolling back
+    // their work, and a wrong password must be kept the same way, or the miss
+    // is lost and a stolen access token gets unlimited guesses.
+    @Test
+    void disable_wrongPasswordsCountTowardTheSignInLock() throws Exception {
+        Protected user = protectedAccount();
+        Account account = user.account();
+
+        for (int i = 0; i < 5; i++) {
+            passwordAndCode(account, "totp/disable", "not-the-password-" + i, nextCode(user.secret()))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(5);
+
+        passwordAndCode(account, "totp/disable", account.password(), nextCode(user.secret()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.password").value("Password is incorrect"));
+        mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(true));
+    }
+
+    @Test
+    void recoveryCodes_wrongPasswordsCountTowardTheSignInLock() throws Exception {
+        Protected user = protectedAccount();
+        Account account = user.account();
+
+        for (int i = 0; i < 5; i++) {
+            passwordAndCode(account, "recovery-codes", "not-the-password-" + i, nextCode(user.secret()))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(5);
+
+        passwordAndCode(account, "recovery-codes", account.password(), nextCode(user.secret()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.password").value("Password is incorrect"));
+        mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(true));
     }
 
     @Test

@@ -115,6 +115,25 @@ class PasswordChangeTest {
         assertThat(after.getLoginLockedUntil()).isEqualTo(locked.getLoginLockedUntil());
     }
 
+    // A right current password clears the misses before it. The change also
+    // saves the user row in the same transaction, which must not write back the
+    // count it read before the misses were cleared.
+    @Test
+    void theRightCurrentPassword_clearsEarlierMisses() throws Exception {
+        Account account = register();
+        String next = newPassword();
+
+        change(account, account.id(), "not-the-password-1", next).andExpect(status().isBadRequest());
+        change(account, account.id(), "not-the-password-2", next).andExpect(status().isBadRequest());
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(2);
+
+        change(account, account.id(), account.password(), next).andExpect(status().isOk());
+
+        UserEntity after = userRepository.findById(account.id()).orElseThrow();
+        assertThat(after.getFailedLogins()).isZero();
+        assertThat(after.getLoginLockedUntil()).isNull();
+    }
+
     @Test
     void changePassword_leavesOtherAccountsAlone() throws Exception {
         Account account = register();

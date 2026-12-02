@@ -355,8 +355,10 @@ public class MfaService {
         // was deleted between the two reads.
         UserEntity user = userRepository.findById(userId)
                 .orElseThrow(() -> new AccessDeniedException("access denied"));
-        if (!loginAttempts.passwordMatches(user, password)) {
-            throw new IncorrectPasswordException("password");
+        switch (loginAttempts.checkPassword(user, password)) {
+            case ACCOUNT_GONE -> throw new AccessDeniedException("access denied");
+            case WRONG -> throw new IncorrectPasswordException("password");
+            case RIGHT -> { }
         }
         return user;
     }
