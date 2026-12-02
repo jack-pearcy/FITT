@@ -1,5 +1,6 @@
 package com.fitt.identity.controller;
 
+import com.fitt.identity.domain.UserEntity;
 import com.fitt.identity.repository.UserRepository;
 import com.fitt.identity.service.AuthTokens;
 import com.fitt.identity.service.IdentityAuthService;
@@ -101,9 +102,17 @@ class PasswordChangeTest {
             change(account, account.id(), "not-the-password-" + i, next).andExpect(status().isBadRequest());
         }
 
-        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(5);
+        UserEntity locked = userRepository.findById(account.id()).orElseThrow();
+        assertThat(locked.getFailedLogins()).isEqualTo(5);
         change(account, account.id(), account.password(), next).andExpect(status().isBadRequest());
         login(account.email(), account.password()).andExpect(status().isUnauthorized());
+
+        // A wrong password while locked is refused without being counted, so the
+        // lock does not grow.
+        change(account, account.id(), "not-the-password-again", next).andExpect(status().isBadRequest());
+        UserEntity after = userRepository.findById(account.id()).orElseThrow();
+        assertThat(after.getFailedLogins()).isEqualTo(5);
+        assertThat(after.getLoginLockedUntil()).isEqualTo(locked.getLoginLockedUntil());
     }
 
     @Test

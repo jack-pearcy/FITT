@@ -129,7 +129,8 @@ public class MfaService {
 
     // Starting again before confirming replaces the secret, so an abandoned
     // attempt costs nothing. Once confirmed, it has to be turned off first.
-    @Transactional
+    // Not rolled back on a wrong password, so the miss it counts stays counted.
+    @Transactional(noRollbackFor = IncorrectPasswordException.class)
     public Setup beginTotpSetup(Long userId, String password) {
         if (!cipher.isConfigured()) {
             throw new MfaUnavailableException();
@@ -177,7 +178,8 @@ public class MfaService {
 
     // Password and a code, because either one alone is exactly what the feature
     // is there to not trust.
-    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class})
+    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class,
+            IncorrectPasswordException.class})
     public void disable(Long userId, String password, String code) {
         requirePassword(userId, password);
         TotpCredentialEntity credential = requireConfirmed(userId);
@@ -190,7 +192,8 @@ public class MfaService {
     }
 
     // Every old code stops working, used or not.
-    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class})
+    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class,
+            IncorrectPasswordException.class})
     public List<String> regenerateRecoveryCodes(Long userId, String password, String code) {
         requirePassword(userId, password);
         TotpCredentialEntity credential = requireConfirmed(userId);

@@ -52,7 +52,8 @@ public class AccountService {
     // Removes the account and every row stored for it. Permanent: there is no
     // soft delete and no grace period, so the email can be registered again at once.
     // One transaction, so the account is either whole or gone.
-    @Transactional
+    // Not rolled back on a wrong password, so the miss it counts stays counted.
+    @Transactional(noRollbackFor = IncorrectPasswordException.class)
     public void deleteAccount(Long userId, String password) {
         Optional<UserEntity> found = userRepository.findById(userId);
         if (found.isEmpty()) {

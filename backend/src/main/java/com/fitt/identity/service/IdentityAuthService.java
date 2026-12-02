@@ -10,7 +10,6 @@ import com.fitt.identity.service.exception.MfaChallengeException;
 import com.fitt.shared.properties.JwtProperties;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -92,25 +91,20 @@ public class IdentityAuthService {
     // two-step sign-in. With it, no token is issued here: the caller gets a
     // challenge, and completeMfaLogin issues the tokens once the code is right.
     //
-    // A locked account (see LoginAttemptService) still runs the full check, so
-    // it takes as long as any other answer, and is then refused with the same
-    // failure a wrong password gets, whatever the password was. An unknown
-    // email has no row, so nothing is counted for it.
+    // The try is claimed, and counted as a miss, before the password is checked
+    // (see LoginAttemptService), so tries sent together cannot all slip past the
+    // lock. A locked account still runs the full check, so it takes as long as
+    // any other answer, and is then refused with the same failure a wrong
+    // password gets, whatever the password was. An unknown email has no row,
+    // so nothing is counted for it.
     public LoginResult login(String email, String password) {
         String normalized = normalizeEmail(email);
         Long knownId = userRepository.findIdByEmail(normalized).orElse(null);
-        boolean locked = knownId != null && loginAttempts.isLocked(knownId);
+        boolean open = knownId == null || loginAttempts.claimAttempt(knownId);
 
-        Authentication auth;
-        try {
-            auth = authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(normalized, password));
-        } catch (BadCredentialsException wrongPassword) {
-            if (knownId != null && !locked) {
-                loginAttempts.recordFailure(knownId);
-            }
-            throw wrongPassword;
-        }
-        if (locked) {
+        Authentication auth = authenticationManager.authenticate(
+                new UsernamePasswordAuthenticationToken(normalized, password));
+        if (!open) {
             throw LoginAttemptService.badCredentials();
         }
 
@@ -167,7 +161,8 @@ public class IdentityAuthService {
     // issued before this moment fail. The caller gets a fresh pair back, so the
     // device that made the change stays signed in and every other one is out.
     // One transaction, so the hash, the version and the tokens change together.
-    @Transactional
+    // Not rolled back on a wrong current password, so the miss it counts stays counted.
+    @Transactional(noRollbackFor = IncorrectPasswordException.class)
     public AuthTokens changePassword(Long userId, String currentPassword, String newPassword) {
         requireWithinByteLimit(newPassword);
 

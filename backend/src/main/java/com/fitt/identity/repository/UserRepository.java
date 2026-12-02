@@ -25,10 +25,13 @@ public interface UserRepository extends JpaRepository<UserEntity, Long> {
     @Query("select u.failedLogins from UserEntity u where u.id = :id")
     Optional<Integer> findFailedLogins(@Param("id") Long id);
 
-    // One statement, so two misses at the same moment add up to two.
+    // Adds a miss only when the account is not locked at :now, and answers 0
+    // when it is. One statement, so the check and the count cannot be split by
+    // a second try at the same moment, and two misses add up to two.
     @Modifying
-    @Query("update UserEntity u set u.failedLogins = u.failedLogins + 1 where u.id = :id")
-    int addFailedLogin(@Param("id") Long id);
+    @Query("update UserEntity u set u.failedLogins = u.failedLogins + 1 where u.id = :id"
+            + " and (u.loginLockedUntil is null or u.loginLockedUntil <= :now)")
+    int claimLoginAttempt(@Param("id") Long id, @Param("now") Instant now);
 
     @Modifying
     @Query("update UserEntity u set u.loginLockedUntil = :until where u.id = :id")

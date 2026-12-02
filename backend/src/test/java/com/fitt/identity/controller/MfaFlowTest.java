@@ -455,6 +455,24 @@ class MfaFlowTest {
         assertThat(rowsFor(account.id())).isZero();
     }
 
+    // The settings routes take the password again, so a miss there counts toward
+    // the sign-in lock, and a locked account is refused there with the right one.
+    @Test
+    void setup_wrongPasswordsCountTowardTheSignInLock() throws Exception {
+        Account account = register();
+
+        for (int i = 0; i < 5; i++) {
+            setup(account, "not-the-password-" + i).andExpect(status().isBadRequest());
+        }
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(5);
+
+        setup(account, account.password())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.password").value("Password is incorrect"));
+        assertThat(rowsFor(account.id())).isZero();
+        login(account).andExpect(status().isUnauthorized());
+    }
+
     @Test
     void setup_whenItIsAlreadyOn_is409_andKeepsTheWorkingSecret() throws Exception {
         Protected user = protectedAccount();

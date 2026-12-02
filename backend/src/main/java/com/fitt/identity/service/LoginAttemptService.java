@@ -25,8 +25,17 @@ import java.time.Instant;
 // while locked are not counted, so the lock never grows past what the last
 // counted miss set.
 //
-// Each write runs in a transaction of its own, so a miss is counted even when
-// the caller's own transaction rolls back on the refusal.
+// Every try is claimed before its password is checked: one update statement
+// adds a miss only if the account is not locked, and sets the lock at once when
+// that miss is the fifth or later. A right password then takes the miss back.
+// So the decision and the count are one step, and a burst of tries sent
+// together cannot all read "not locked" before any of them is counted: past
+// the fourth miss, only one try at a time is checked.
+//
+// The writes join the caller's transaction when there is one, so a route that
+// asks for the password again never needs a second database connection. Such a
+// route must not roll back on its wrong-password failure, or the miss is lost:
+// see the noRollbackFor on each caller.
 @Service
 public class LoginAttemptService {
 
@@ -36,7 +45,7 @@ public class LoginAttemptService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final Clock clock;
-    private final TransactionTemplate ownTransaction;
+    private final TransactionTemplate transaction;
 
     public LoginAttemptService(
             UserRepository userRepository,
@@ -47,8 +56,8 @@ public class LoginAttemptService {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.clock = clock;
-        this.ownTransaction = new TransactionTemplate(transactionManager);
-        this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.transaction = new TransactionTemplate(transactionManager);
+        this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
     }
 
     // The exact failure the sign-in provider throws for a wrong password or an
@@ -58,28 +67,30 @@ public class LoginAttemptService {
                 "AbstractUserDetailsAuthenticationProvider.badCredentials", "Bad credentials"));
     }
 
-    public boolean isLocked(Long userId) {
-        Instant now = clock.instant();
-        return userRepository.findLoginLockedUntil(userId).filter(now::isBefore).isPresent();
-    }
-
-    // The increment is one update statement, which holds the row until this
-    // transaction commits, so a second miss at the same moment waits and then
-    // adds its own one. The count read after it is this transaction's own.
-    public void recordFailure(Long userId) {
-        ownTransaction.executeWithoutResult(status -> {
-            if (userRepository.addFailedLogin(userId) == 0) {
-                return;
+    // Counts this try as a miss before its password is checked, and says
+    // whether the account was open for it. False means locked: nothing is
+    // counted and the try must be refused whatever its password. The update
+    // holds the row until its transaction ends, so a second try at the same
+    // moment waits, then sees this one's count and any lock it set.
+    public boolean claimAttempt(Long userId) {
+        Boolean open = transaction.execute(status -> {
+            Instant now = clock.instant();
+            if (userRepository.claimLoginAttempt(userId, now) == 0) {
+                return false;
             }
             int misses = userRepository.findFailedLogins(userId).orElse(0);
             if (misses > FREE_MISSES) {
-                userRepository.lockLoginUntil(userId, clock.instant().plus(lockFor(misses)));
+                userRepository.lockLoginUntil(userId, now.plus(lockFor(misses)));
             }
+            return true;
         });
+        return Boolean.TRUE.equals(open);
     }
 
+    // A right password on a claimed try: the claimed miss, the ones before it
+    // and any lock the claim set all go.
     public void recordSuccess(Long userId) {
-        ownTransaction.executeWithoutResult(status -> userRepository.clearFailedLogins(userId));
+        transaction.executeWithoutResult(status -> userRepository.clearFailedLogins(userId));
     }
 
     // For the routes that ask a signed in user for the password again. A miss
@@ -87,15 +98,13 @@ public class LoginAttemptService {
     // too, or a stolen access token would give unlimited guesses. The hash is
     // checked even while locked, so a locked answer takes as long as any other.
     public boolean passwordMatches(UserEntity user, String rawPassword) {
-        boolean locked = isLocked(user.getId());
+        boolean open = claimAttempt(user.getId());
         boolean matches = passwordEncoder.matches(rawPassword, user.getPassword());
-        if (locked) {
+        if (!open) {
             return false;
         }
         if (matches) {
             recordSuccess(user.getId());
-        } else {
-            recordFailure(user.getId());
         }
         return matches;
     }
