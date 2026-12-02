@@ -1,10 +1,11 @@
 # Continuous integration for FITT.
-# Runs the backend test suite, the iOS client's Swift tests and an app build on pull
-# requests into main and on pushes to main. On a push to main or a
-# manual run, the images are built, scanned, and pushed to GitHub Container
-# Registry tagged by commit SHA, and only published if the scan is clean.
-# Pull requests only run the tests, they do not publish. Deploy to the server
-# is a separate workflow behind a manual approval.
+# Runs the backend test suite, the iOS client's Swift tests and an app
+# build on pull requests into main and on pushes to main. On a push to main
+# or a manual run, the images are built, scanned, and pushed to GitHub
+# Container Registry tagged by commit SHA, and only published if the scan is
+# clean. Pull requests only run the tests and the app build, they do not
+# publish. Deploy to the server is a separate workflow behind a manual
+# approval.
 name: CI
 
 # Quoted so YAML does not read the bare word on as a boolean.
