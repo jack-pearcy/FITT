@@ -89,6 +89,23 @@ class PasswordChangeTest {
                 Integer.class, account.id())).isEqualTo(1);
     }
 
+    // A stolen access token must not give unlimited password guesses here: a
+    // miss counts toward the sign-in lock, and a locked account is refused here
+    // even with the right password.
+    @Test
+    void wrongCurrentPasswords_countTowardTheSignInLock() throws Exception {
+        Account account = register();
+        String next = newPassword();
+
+        for (int i = 0; i < 5; i++) {
+            change(account, account.id(), "not-the-password-" + i, next).andExpect(status().isBadRequest());
+        }
+
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(5);
+        change(account, account.id(), account.password(), next).andExpect(status().isBadRequest());
+        login(account.email(), account.password()).andExpect(status().isUnauthorized());
+    }
+
     @Test
     void changePassword_leavesOtherAccountsAlone() throws Exception {
         Account account = register();

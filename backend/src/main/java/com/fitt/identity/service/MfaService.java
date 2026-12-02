@@ -17,7 +17,6 @@ import com.fitt.identity.service.exception.MfaUnavailableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.UriUtils;
@@ -90,7 +89,7 @@ public class MfaService {
     private final RecoveryCodeRepository recoveryCodeRepository;
     private final MfaChallengeRepository challengeRepository;
     private final UserRepository userRepository;
-    private final PasswordEncoder passwordEncoder;
+    private final LoginAttemptService loginAttempts;
     private final TotpSecretCipher cipher;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
@@ -100,7 +99,7 @@ public class MfaService {
             RecoveryCodeRepository recoveryCodeRepository,
             MfaChallengeRepository challengeRepository,
             UserRepository userRepository,
-            PasswordEncoder passwordEncoder,
+            LoginAttemptService loginAttempts,
             TotpSecretCipher cipher,
             Clock clock
     ) {
@@ -108,7 +107,7 @@ public class MfaService {
         this.recoveryCodeRepository = recoveryCodeRepository;
         this.challengeRepository = challengeRepository;
         this.userRepository = userRepository;
-        this.passwordEncoder = passwordEncoder;
+        this.loginAttempts = loginAttempts;
         this.cipher = cipher;
         this.clock = clock;
     }
@@ -353,7 +352,7 @@ public class MfaService {
         // was deleted between the two reads.
         UserEntity user = userRepository.findById(userId)
                 .orElseThrow(() -> new AccessDeniedException("access denied"));
-        if (!passwordEncoder.matches(password, user.getPassword())) {
+        if (!loginAttempts.passwordMatches(user, password)) {
             throw new IncorrectPasswordException("password");
         }
         return user;

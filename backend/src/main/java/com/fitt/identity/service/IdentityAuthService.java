@@ -10,6 +10,7 @@ import com.fitt.identity.service.exception.MfaChallengeException;
 import com.fitt.shared.properties.JwtProperties;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -38,6 +39,7 @@ public class IdentityAuthService {
     private final RefreshTokenService refreshTokenService;
     private final MfaService mfaService;
     private final DeviceLinkService deviceLinkService;
+    private final LoginAttemptService loginAttempts;
 
     public IdentityAuthService(
             AuthenticationManager authenticationManager,
@@ -47,7 +49,8 @@ public class IdentityAuthService {
             PasswordEncoder passwordEncoder,
             RefreshTokenService refreshTokenService,
             MfaService mfaService,
-            DeviceLinkService deviceLinkService
+            DeviceLinkService deviceLinkService,
+            LoginAttemptService loginAttempts
     ) {
         this.authenticationManager = authenticationManager;
         this.jwtEncoder = jwtEncoder;
@@ -57,6 +60,7 @@ public class IdentityAuthService {
         this.refreshTokenService = refreshTokenService;
         this.mfaService = mfaService;
         this.deviceLinkService = deviceLinkService;
+        this.loginAttempts = loginAttempts;
     }
 
     // Duplicate check runs first so we return a clean 409 instead of letting
@@ -87,15 +91,34 @@ public class IdentityAuthService {
     // A correct password is the whole sign-in only for an account without
     // two-step sign-in. With it, no token is issued here: the caller gets a
     // challenge, and completeMfaLogin issues the tokens once the code is right.
+    //
+    // A locked account (see LoginAttemptService) still runs the full check, so
+    // it takes as long as any other answer, and is then refused with the same
+    // failure a wrong password gets, whatever the password was. An unknown
+    // email has no row, so nothing is counted for it.
     public LoginResult login(String email, String password) {
-        Authentication auth = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(normalizeEmail(email), password)
-        );
+        String normalized = normalizeEmail(email);
+        Long knownId = userRepository.findIdByEmail(normalized).orElse(null);
+        boolean locked = knownId != null && loginAttempts.isLocked(knownId);
+
+        Authentication auth;
+        try {
+            auth = authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(normalized, password));
+        } catch (BadCredentialsException wrongPassword) {
+            if (knownId != null && !locked) {
+                loginAttempts.recordFailure(knownId);
+            }
+            throw wrongPassword;
+        }
+        if (locked) {
+            throw LoginAttemptService.badCredentials();
+        }
 
         Object principal = auth.getPrincipal();
         if (!(principal instanceof UserEntity user)) {
             throw new IllegalStateException("unexpected principal type after authentication");
         }
+        loginAttempts.recordSuccess(user.getId());
 
         if (mfaService.isRequiredAtLogin(user.getId())) {
             return LoginResult.needsSecondStep(mfaService.startChallenge(user.getId()));
@@ -153,7 +176,7 @@ public class IdentityAuthService {
         UserEntity user = userRepository.findById(userId)
                 .orElseThrow(() -> new AccessDeniedException("access denied"));
 
-        if (!passwordEncoder.matches(currentPassword, user.getPassword())) {
+        if (!loginAttempts.passwordMatches(user, currentPassword)) {
             throw new IncorrectPasswordException("currentPassword");
         }
         if (passwordEncoder.matches(newPassword, user.getPassword())) {

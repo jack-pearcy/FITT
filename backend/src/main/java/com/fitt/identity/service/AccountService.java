@@ -9,7 +9,6 @@ import com.fitt.identity.service.exception.IncorrectPasswordException;
 import com.fitt.shared.account.UserDataEraser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,7 +24,7 @@ public class AccountService {
     private final UserBiometricsRepository biometricsRepository;
     private final UserGoalRepository goalRepository;
     private final RefreshTokenRepository refreshTokenRepository;
-    private final PasswordEncoder passwordEncoder;
+    private final LoginAttemptService loginAttempts;
     private final MfaService mfaService;
     private final DeviceLinkService deviceLinkService;
     private final List<UserDataEraser> erasers;
@@ -35,7 +34,7 @@ public class AccountService {
             UserBiometricsRepository biometricsRepository,
             UserGoalRepository goalRepository,
             RefreshTokenRepository refreshTokenRepository,
-            PasswordEncoder passwordEncoder,
+            LoginAttemptService loginAttempts,
             MfaService mfaService,
             DeviceLinkService deviceLinkService,
             List<UserDataEraser> erasers
@@ -44,7 +43,7 @@ public class AccountService {
         this.biometricsRepository = biometricsRepository;
         this.goalRepository = goalRepository;
         this.refreshTokenRepository = refreshTokenRepository;
-        this.passwordEncoder = passwordEncoder;
+        this.loginAttempts = loginAttempts;
         this.mfaService = mfaService;
         this.deviceLinkService = deviceLinkService;
         this.erasers = erasers;
@@ -62,7 +61,7 @@ public class AccountService {
         }
 
         UserEntity user = found.get();
-        if (!passwordEncoder.matches(password, user.getPassword())) {
+        if (!loginAttempts.passwordMatches(user, password)) {
             throw new IncorrectPasswordException("password");
         }
 
