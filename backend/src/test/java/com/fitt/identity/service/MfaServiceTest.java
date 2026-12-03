@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -51,7 +50,7 @@ class MfaServiceTest {
     @Mock
     private UserRepository userRepository;
     @Mock
-    private PasswordEncoder passwordEncoder;
+    private LoginAttemptService loginAttempts;
 
     private final MovableClock clock = new MovableClock(Instant.parse("2026-11-30T12:00:00Z"));
     private final byte[] secret = new byte[20];
@@ -69,7 +68,7 @@ class MfaServiceTest {
         }
         TotpSecretCipher cipher = new TotpSecretCipher(Base64.getEncoder().encodeToString(key));
         service = new MfaService(totpRepository, recoveryCodeRepository, challengeRepository,
-                userRepository, passwordEncoder, cipher, clock);
+                userRepository, loginAttempts, cipher, clock);
 
         TotpCredentialEntity credential =
                 new TotpCredentialEntity(USER_ID, cipher.encrypt(USER_ID, secret), clock.instant());
