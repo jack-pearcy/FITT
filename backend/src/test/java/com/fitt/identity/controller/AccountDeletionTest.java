@@ -129,6 +129,29 @@ class AccountDeletionTest {
         assertThat(userRepository.existsById(account.id())).isTrue();
     }
 
+    // A stolen access token must not give unlimited password guesses here: a
+    // miss counts toward the sign-in lock, and a locked account is refused here
+    // even with the right password.
+    @Test
+    void wrongPasswords_countTowardTheSignInLock() throws Exception {
+        Account account = registerWithData();
+
+        for (int i = 0; i < 5; i++) {
+            delete(account, account.id(), "not-the-password-" + i).andExpect(status().isBadRequest());
+        }
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(5);
+
+        delete(account, account.id(), account.password())
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.password").value("Password is incorrect"));
+        assertThat(userRepository.existsById(account.id())).isTrue();
+
+        mockMvc.perform(post("/api/identity/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(credentials(account.email(), account.password())))
+                .andExpect(status().isUnauthorized());
+    }
+
     @Test
     void missingPassword_is400() throws Exception {
         Account account = registerWithData();

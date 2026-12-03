@@ -73,6 +73,36 @@ class AuthRateLimitFilterTest {
         assertThat(call(filter, "POST", LOGIN, "2.2.2.2").getStatus()).isEqualTo(200);
     }
 
+    // One IPv6 host is usually given a whole /64, so it could step through its
+    // own block and get a fresh budget each time. The block shares one budget.
+    @Test
+    void twoAddressesInOneIpv6Slash64_shareABucket() throws Exception {
+        AuthRateLimitFilter filter = new AuthRateLimitFilter(1, 60, new MutableClock());
+
+        assertThat(call(filter, "POST", LOGIN, "2001:db8:1:2::1").getStatus()).isEqualTo(200);
+        assertThat(call(filter, "POST", LOGIN, "2001:db8:1:2:ffff:ffff:ffff:ffff").getStatus()).isEqualTo(429);
+        assertThat(call(filter, "POST", LOGIN, "2001:db8:1:3::1").getStatus()).isEqualTo(200);
+    }
+
+    @Test
+    void ipv6Spellings_ofOneSlash64_giveOneKey() {
+        assertThat(AuthRateLimitFilter.clientKey("2001:db8:1:2::1"))
+                .isEqualTo(AuthRateLimitFilter.clientKey("2001:0DB8:0001:0002:abcd:0:0:9"))
+                .isEqualTo(AuthRateLimitFilter.clientKey("[2001:db8:1:2::77]"));
+        assertThat(AuthRateLimitFilter.clientKey("2001:db8:1:2::1"))
+                .isNotEqualTo(AuthRateLimitFilter.clientKey("2001:db8:1:3::1"));
+    }
+
+    @Test
+    void ipv4_unchanged() throws Exception {
+        assertThat(AuthRateLimitFilter.clientKey("1.1.1.1")).isEqualTo("1.1.1.1");
+        AuthRateLimitFilter filter = new AuthRateLimitFilter(1, 60, new MutableClock());
+
+        assertThat(call(filter, "POST", LOGIN, "10.0.0.1").getStatus()).isEqualTo(200);
+        assertThat(call(filter, "POST", LOGIN, "10.0.0.2").getStatus()).isEqualTo(200);
+        assertThat(call(filter, "POST", LOGIN, "10.0.0.1").getStatus()).isEqualTo(429);
+    }
+
     // The router decodes the path before it matches, so an encoded letter still
     // reaches the handler. The limit must count those requests too.
     @Test

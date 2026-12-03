@@ -9,7 +9,6 @@ import com.fitt.identity.service.exception.IncorrectPasswordException;
 import com.fitt.shared.account.UserDataEraser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,7 +24,7 @@ public class AccountService {
     private final UserBiometricsRepository biometricsRepository;
     private final UserGoalRepository goalRepository;
     private final RefreshTokenRepository refreshTokenRepository;
-    private final PasswordEncoder passwordEncoder;
+    private final LoginAttemptService loginAttempts;
     private final MfaService mfaService;
     private final DeviceLinkService deviceLinkService;
     private final List<UserDataEraser> erasers;
@@ -35,7 +34,7 @@ public class AccountService {
             UserBiometricsRepository biometricsRepository,
             UserGoalRepository goalRepository,
             RefreshTokenRepository refreshTokenRepository,
-            PasswordEncoder passwordEncoder,
+            LoginAttemptService loginAttempts,
             MfaService mfaService,
             DeviceLinkService deviceLinkService,
             List<UserDataEraser> erasers
@@ -44,7 +43,7 @@ public class AccountService {
         this.biometricsRepository = biometricsRepository;
         this.goalRepository = goalRepository;
         this.refreshTokenRepository = refreshTokenRepository;
-        this.passwordEncoder = passwordEncoder;
+        this.loginAttempts = loginAttempts;
         this.mfaService = mfaService;
         this.deviceLinkService = deviceLinkService;
         this.erasers = erasers;
@@ -53,7 +52,8 @@ public class AccountService {
     // Removes the account and every row stored for it. Permanent: there is no
     // soft delete and no grace period, so the email can be registered again at once.
     // One transaction, so the account is either whole or gone.
-    @Transactional
+    // Not rolled back on a wrong password, so the miss it counts stays counted.
+    @Transactional(noRollbackFor = IncorrectPasswordException.class)
     public void deleteAccount(Long userId, String password) {
         Optional<UserEntity> found = userRepository.findById(userId);
         if (found.isEmpty()) {
@@ -61,9 +61,14 @@ public class AccountService {
             return;
         }
 
-        UserEntity user = found.get();
-        if (!passwordEncoder.matches(password, user.getPassword())) {
-            throw new IncorrectPasswordException("password");
+        switch (loginAttempts.checkPassword(found.get(), password)) {
+            case ACCOUNT_GONE -> {
+                // The same second request, when the first deleted the row while
+                // this one waited to count its try. The work is done.
+                return;
+            }
+            case WRONG -> throw new IncorrectPasswordException("password");
+            case RIGHT -> { }
         }
 
         // The other contexts first, then identity's own rows, then the user row last

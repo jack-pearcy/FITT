@@ -15,10 +15,13 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.UriUtils;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -28,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
 // user for the password again. The second sign-in step and the two-step sign-in
 // settings are limited here too, on top of the per-account lock on wrong codes. Logout is public too and looks a refresh token up,
 // so it is limited with the rest.
-// A sliding window per client address: more than maxAttempts POSTs inside the
+// A sliding window per client address (per /64 for IPv6, see clientKey): more than maxAttempts POSTs inside the
 // window gets a 429 with Retry-After until the oldest attempt ages out.
 //
 // In memory and per instance, which is the right size for the current single
@@ -109,7 +112,7 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
 
         long now = clock.millis();
-        long retryAfterSeconds = tryAcquire(request.getRemoteAddr(), now);
+        long retryAfterSeconds = tryAcquire(clientKey(request.getRemoteAddr()), now);
 
         if (retryAfterSeconds > 0) {
             response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
@@ -122,6 +125,27 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    // The budget an address draws on. An IPv4 address is its own. An IPv6 host is
+    // usually handed a whole /64 and can pick any address in it, so the first
+    // 64 bits are the key; one host cannot get a fresh budget by stepping
+    // through its own block. Parsing a literal never does a name lookup, and
+    // anything that does not parse as IPv6 is keyed as it came.
+    static String clientKey(String remoteAddress) {
+        if (remoteAddress == null || remoteAddress.indexOf(':') < 0) {
+            return remoteAddress;
+        }
+        try {
+            byte[] bytes = InetAddress.getByName(remoteAddress).getAddress();
+            if (bytes.length != 16) {
+                // An IPv4 address written in IPv6 form: the plain IPv4 key.
+                return InetAddress.getByAddress(bytes).getHostAddress();
+            }
+            return "v6/64:" + HexFormat.of().formatHex(bytes, 0, 8);
+        } catch (UnknownHostException notAnAddress) {
+            return remoteAddress;
+        }
     }
 
     // Returns 0 when the attempt is allowed (and records it), otherwise the number
