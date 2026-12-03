@@ -67,5 +67,14 @@ class MigratedSchemaIntegrationTest {
                 + " and index_name in ('uk_workout_sessions_owner_client',"
                 + " 'uk_exercise_entries_session_client', 'uk_set_entries_entry_client')", Integer.class);
         assertThat(clientIdKeyColumns).isEqualTo(6);
+
+        // V15's sign-in lock: a count that starts at zero and an optional time.
+        Integer lockColumns = jdbc.queryForObject("select count(*) from information_schema.columns"
+                + " where table_schema = database() and table_name = 'users'"
+                + " and ((column_name = 'failed_logins' and data_type = 'int' and is_nullable = 'NO'"
+                + " and column_default = '0')"
+                + " or (column_name = 'login_locked_until' and data_type = 'datetime'"
+                + " and datetime_precision = 6 and is_nullable = 'YES'))", Integer.class);
+        assertThat(lockColumns).isEqualTo(2);
     }
 }

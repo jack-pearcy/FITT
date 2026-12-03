@@ -10,6 +10,7 @@ import com.fitt.identity.service.exception.MfaChallengeException;
 import com.fitt.shared.properties.JwtProperties;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -38,6 +39,7 @@ public class IdentityAuthService {
     private final RefreshTokenService refreshTokenService;
     private final MfaService mfaService;
     private final DeviceLinkService deviceLinkService;
+    private final LoginAttemptService loginAttempts;
 
     public IdentityAuthService(
             AuthenticationManager authenticationManager,
@@ -47,7 +49,8 @@ public class IdentityAuthService {
             PasswordEncoder passwordEncoder,
             RefreshTokenService refreshTokenService,
             MfaService mfaService,
-            DeviceLinkService deviceLinkService
+            DeviceLinkService deviceLinkService,
+            LoginAttemptService loginAttempts
     ) {
         this.authenticationManager = authenticationManager;
         this.jwtEncoder = jwtEncoder;
@@ -57,6 +60,7 @@ public class IdentityAuthService {
         this.refreshTokenService = refreshTokenService;
         this.mfaService = mfaService;
         this.deviceLinkService = deviceLinkService;
+        this.loginAttempts = loginAttempts;
     }
 
     // Duplicate check runs first so we return a clean 409 instead of letting
@@ -87,14 +91,43 @@ public class IdentityAuthService {
     // A correct password is the whole sign-in only for an account without
     // two-step sign-in. With it, no token is issued here: the caller gets a
     // challenge, and completeMfaLogin issues the tokens once the code is right.
+    //
+    // The try is claimed, and counted as a miss, before the password is checked
+    // (see LoginAttemptService), so tries sent together cannot all slip past the
+    // lock. A locked account still runs the full check, so it takes as long as
+    // any other answer, and is then refused with the same failure a wrong
+    // password gets, whatever the password was. An unknown email has no row,
+    // so nothing is counted for it. A try that fails for any other reason than
+    // a wrong password, such as a lost database connection, is given back: the
+    // count is of wrong passwords, and an outage must not lock anyone out.
     public LoginResult login(String email, String password) {
-        Authentication auth = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(normalizeEmail(email), password)
-        );
+        String normalized = normalizeEmail(email);
+        Long knownId = userRepository.findIdByEmail(normalized).orElse(null);
+        LoginAttemptService.Claim claim = knownId == null ? null : loginAttempts.claimAttempt(knownId);
 
-        Object principal = auth.getPrincipal();
-        if (!(principal instanceof UserEntity user)) {
-            throw new IllegalStateException("unexpected principal type after authentication");
+        UserEntity user;
+        try {
+            Authentication auth = authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(normalized, password));
+            if (claim != null && !claim.isOpen()) {
+                throw loginAttempts.badCredentials();
+            }
+            if (!(auth.getPrincipal() instanceof UserEntity principal)) {
+                throw new IllegalStateException("unexpected principal type after authentication");
+            }
+            user = principal;
+            loginAttempts.recordSuccess(user.getId());
+        } catch (BadCredentialsException wrongPassword) {
+            throw wrongPassword;
+        } catch (RuntimeException notAWrongPassword) {
+            if (claim != null) {
+                try {
+                    loginAttempts.giveBack(claim);
+                } catch (RuntimeException alsoFailed) {
+                    notAWrongPassword.addSuppressed(alsoFailed);
+                }
+            }
+            throw notAWrongPassword;
         }
 
         if (mfaService.isRequiredAtLogin(user.getId())) {
@@ -144,7 +177,8 @@ public class IdentityAuthService {
     // issued before this moment fail. The caller gets a fresh pair back, so the
     // device that made the change stays signed in and every other one is out.
     // One transaction, so the hash, the version and the tokens change together.
-    @Transactional
+    // Not rolled back on a wrong current password, so the miss it counts stays counted.
+    @Transactional(noRollbackFor = IncorrectPasswordException.class)
     public AuthTokens changePassword(Long userId, String currentPassword, String newPassword) {
         requireWithinByteLimit(newPassword);
 
@@ -153,8 +187,10 @@ public class IdentityAuthService {
         UserEntity user = userRepository.findById(userId)
                 .orElseThrow(() -> new AccessDeniedException("access denied"));
 
-        if (!passwordEncoder.matches(currentPassword, user.getPassword())) {
-            throw new IncorrectPasswordException("currentPassword");
+        switch (loginAttempts.checkPassword(user, currentPassword)) {
+            case ACCOUNT_GONE -> throw new AccessDeniedException("access denied");
+            case WRONG -> throw new IncorrectPasswordException("currentPassword");
+            case RIGHT -> { }
         }
         if (passwordEncoder.matches(newPassword, user.getPassword())) {
             throw new IllegalArgumentException("New password must be different from the current one");

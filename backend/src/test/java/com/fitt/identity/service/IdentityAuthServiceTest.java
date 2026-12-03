@@ -42,6 +42,7 @@ class IdentityAuthServiceTest {
     @Mock private RefreshTokenService refreshTokenService;
     @Mock private MfaService mfaService;
     @Mock private DeviceLinkService deviceLinkService;
+    @Mock private LoginAttemptService loginAttempts;
 
     private IdentityAuthService service;
 
@@ -51,7 +52,7 @@ class IdentityAuthServiceTest {
         props.setSecretValue("irrelevant-for-this-test-but-long-enough");
         service = new IdentityAuthService(
                 authenticationManager, jwtEncoder, props, userRepository, passwordEncoder, refreshTokenService,
-                mfaService, deviceLinkService);
+                mfaService, deviceLinkService, loginAttempts);
     }
 
     private void stubTokenEncoding() {

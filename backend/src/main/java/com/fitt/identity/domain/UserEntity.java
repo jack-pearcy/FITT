@@ -10,6 +10,7 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 
@@ -33,6 +34,16 @@ public class UserEntity implements UserDetails {
     @Column(name = "token_version", nullable = false)
     private int tokenVersion;
 
+    // Wrong passwords in a row, and the moment a lock from them ends. Only
+    // LoginAttemptService writes these, with update statements of its own.
+    // Not updatable here, so saving this entity for any other change never
+    // writes back a count it read before.
+    @Column(name = "failed_logins", nullable = false, updatable = false)
+    private int failedLogins;
+
+    @Column(name = "login_locked_until", updatable = false)
+    private Instant loginLockedUntil;
+
     // JPA needs this to rebuild objects from query results.
     // Protected so nothing in application code calls it directly.
     protected UserEntity() {}
@@ -48,6 +59,14 @@ public class UserEntity implements UserDetails {
 
     public int getTokenVersion() {
         return tokenVersion;
+    }
+
+    public int getFailedLogins() {
+        return failedLogins;
+    }
+
+    public Instant getLoginLockedUntil() {
+        return loginLockedUntil;
     }
 
     // The new hash and the new token version go together: a changed password
