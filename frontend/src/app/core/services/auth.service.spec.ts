@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, afterEach, expect } from 'vitest';
+import { describe, it, beforeAll, afterAll, beforeEach, afterEach, expect, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import {
@@ -21,6 +21,24 @@ describe('AuthService', () => {
   const VALID_TOKEN_UID_42 = 'header.eyJ1aWQiOjQyfQ==.signature';
 
   let controller: HttpTestingController;
+
+  // Node 25 and later define their own localStorage global. Without the
+  // --localstorage-file flag it reads as undefined. Vitest copies a jsdom
+  // window property onto the global object only when the name is not
+  // already there, so on those Node versions the bare name localStorage
+  // resolves to Node's undefined one, in this spec and in the service.
+  // Vitest keeps the JSDOM instance on the global object as jsdom, so the
+  // real jsdom storage is taken from its window and put in place of Node's
+  // for this file. On older Node versions this is the same object the
+  // global already had.
+  beforeAll(() => {
+    const dom = (globalThis as unknown as { jsdom: { window: { localStorage: Storage } } }).jsdom;
+    vi.stubGlobal('localStorage', dom.window.localStorage);
+  });
+
+  afterAll(() => {
+    vi.unstubAllGlobals();
+  });
 
   beforeEach(() => {
     localStorage.clear();
