@@ -59,9 +59,10 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     private static final String UNKNOWN_CONSTRAINT = "unknown";
-    // Every named constraint in db/migration. ApiExceptionHandlerTest reads the
-    // migrations and fails when one is missing here.
-    private static final Set<String> KNOWN_CONSTRAINTS = Set.of(
+    // Every named constraint in the migrations, the SQL ones and the Java ones.
+    // ApiExceptionHandlerTest reads both folders and fails when this set and the
+    // migrations differ in either direction. Not private so that test can read it.
+    static final Set<String> KNOWN_CONSTRAINTS = Set.of(
             "uk_users_email",
             "uk_user_biometrics_owner",
             "uk_user_goals_owner",
@@ -75,6 +76,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
             "uk_exercise_entries_session_order",
             "uk_exercise_entries_session_client",
             "uk_workout_sessions_owner_client",
+            "uk_workout_sessions_open_owner",
             "fk_plan_days_plan",
             "fk_plan_day_exercises_day",
             "fk_plan_day_exercises_exercise",

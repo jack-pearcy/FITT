@@ -13,7 +13,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -85,7 +89,7 @@ class ApiExceptionHandlerTest {
     // Hibernate cuts the name out of the driver message by looking for the text
     // around it. On MySQL the duplicate value comes first in that message, so a
     // value holding the same text moves the cut, and the "name" is then part of
-    // the value. Anything that is not shaped like a constraint name is dropped.
+    // the value. A name the schema does not have is dropped.
     @Test
     void constraintNameThatCarriesAValue_logsUnknown(CapturedOutput output) {
         handler.handleDataIntegrity(duplicate(DRIVER_MESSAGE, "b\"@x.example"));
@@ -152,29 +156,38 @@ class ApiExceptionHandlerTest {
     }
 
     // The handler logs a constraint only when it knows the name. This reads the
-    // migrations, so a new constraint that is not added to the handler fails here
-    // instead of being logged as "unknown" in production.
+    // migrations, the SQL files and the Java ones, so a new constraint that is not
+    // added to the handler fails here instead of being logged as "unknown" in
+    // production, and a name the migrations no longer have fails here too.
     @Test
     void everyConstraintInTheMigrations_isLoggedByName(CapturedOutput output) throws IOException {
         Pattern named = Pattern.compile("(?i)\\bconstraint\\s+`?((?:uk|fk|pk|ck)_[a-z0-9_]+)");
-        List<Path> migrations;
-        try (Stream<Path> files = Files.list(Path.of("src/main/resources/db/migration"))) {
-            migrations = files.filter(file -> file.toString().endsWith(".sql")).toList();
+        List<Path> migrations = new ArrayList<>();
+        for (String folder : List.of("src/main/resources/db/migration", "src/main/java/db/migration")) {
+            try (Stream<Path> files = Files.list(Path.of(folder))) {
+                files.filter(file -> file.toString().endsWith(".sql") || file.toString().endsWith(".java"))
+                        .forEach(migrations::add);
+            }
         }
-        assertThat(migrations).isNotEmpty();
+        assertThat(migrations).anyMatch(file -> file.toString().endsWith(".sql"));
+        assertThat(migrations).anyMatch(file -> file.toString().endsWith(".java"));
 
-        int found = 0;
+        Set<String> inMigrations = new TreeSet<>();
         for (Path migration : migrations) {
             Matcher matcher = named.matcher(Files.readString(migration, StandardCharsets.UTF_8));
             while (matcher.find()) {
-                String name = matcher.group(1).toLowerCase();
-                handler.handleDataIntegrity(duplicate(DRIVER_MESSAGE, "some_table." + name));
-                assertThat(output.getAll())
-                        .as("constraint %s in %s", name, migration.getFileName())
-                        .contains("Data integrity violation on constraint " + name);
-                found++;
+                inMigrations.add(matcher.group(1).toLowerCase(Locale.ROOT));
             }
         }
-        assertThat(found).isGreaterThan(0);
+        assertThat(inMigrations).containsExactlyInAnyOrderElementsOf(ApiExceptionHandler.KNOWN_CONSTRAINTS);
+
+        for (String name : inMigrations) {
+            // Only what this one call wrote, so an earlier, longer name cannot pass for it.
+            int before = output.getAll().length();
+            handler.handleDataIntegrity(duplicate(DRIVER_MESSAGE, "some_table." + name));
+            assertThat(output.getAll().substring(before).strip())
+                    .as("constraint %s", name)
+                    .endsWith("Data integrity violation on constraint " + name);
+        }
     }
 }

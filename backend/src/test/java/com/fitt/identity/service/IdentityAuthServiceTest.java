@@ -215,7 +215,7 @@ class IdentityAuthServiceTest {
     // encoder is used here so the test reads the token a client would hold.
     @Test
     void issuedToken_subIsUserId_andPayloadHasNoAt() {
-        byte[] key = "a-test-only-signing-key-32-bytes!!".getBytes(StandardCharsets.UTF_8);
+        byte[] key = "a-test-only-signing-key-32-bytes".getBytes(StandardCharsets.UTF_8);
         OctetSequenceKey jwk = new OctetSequenceKey.Builder(key).algorithm(JWSAlgorithm.HS256).build();
         JwtEncoder realEncoder = new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(jwk)));
         JwtProperties props = new JwtProperties();
