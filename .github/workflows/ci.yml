@@ -1,9 +1,10 @@
 # Continuous integration for FITT.
-# Runs the backend test suite, the iOS client's Swift tests and an app
-# build on pull requests into main and on pushes to main. On a push to main
-# or a manual run, the images are built, scanned, and pushed to GitHub
+# Runs the backend test suite, the iOS client's Swift tests, an app build
+# and the web app's tests and production build on pull requests into main
+# and on pushes to main. On a push to main or a manual run, the images are
+# built, scanned, and pushed to GitHub
 # Container Registry tagged by commit SHA, and only published if the scan is
-# clean. Pull requests only run the tests and the app build, they do not
+# clean. Pull requests only run the tests and the builds, they do not
 # publish. Deploy to the server is a separate workflow behind a manual
 # approval.
 name: CI
@@ -167,8 +168,49 @@ jobs:
           -derivedDataPath "$RUNNER_TEMP/dd-watch"
           CODE_SIGNING_ALLOWED=NO
 
+  # The web app's unit tests and its production build. Without this job a
+  # broken test or a build error in frontend/ would only show up after the
+  # merge, when the image build below runs.
+  frontend-test:
+    runs-on: ubuntu-latest
+    # A normal run takes a minute or two; the limit stops a hung install.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      # Node 26 to match the build stage of frontend/Dockerfile. The setup
+      # action keeps npm's download cache between runs, keyed on the lockfile.
+      - name: Set up Node 26
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # npm ci installs exactly what the lockfile names and fails if
+      # package.json and the lockfile disagree.
+      - name: Install the packages
+        working-directory: frontend
+        run: npm ci
+
+      # One pass with no watcher, so the step ends when the tests do.
+      - name: Run the unit tests
+        working-directory: frontend
+        run: npx ng test --watch=false
+
+      # The same build the image runs, so a type error or a blown size
+      # budget fails the pull request instead of the publish.
+      - name: Build for production
+        working-directory: frontend
+        run: npm run build -- --configuration production
+
   # Build both images, scan them, and publish only if the scan is clean.
-  # Runs after the tests pass, and only for main. Pull requests skip this so
+  # Runs after the backend and web tests pass, and only for main. Pull requests skip this so
   # proposed code never publishes an image, and a manual run from some other
   # branch cannot publish one either, since the deploy workflow accepts any SHA.
   build-and-push:
@@ -176,7 +218,7 @@ jobs:
     runs-on: ubuntu-latest
     # A normal run takes about four minutes, building both images and scanning them.
     timeout-minutes: 30
-    needs: test
+    needs: [test, frontend-test]
     # The default token can read packages but not write them. Grant package
     # write access so the push to ghcr.io succeeds.
     permissions:
