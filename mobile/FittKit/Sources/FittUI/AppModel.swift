@@ -1217,6 +1217,10 @@ public final class AppModel {
             if duringSignIn {
                 errorMessage = "Email or password is incorrect."
             } else {
+                // A refusal that arrives after the user has signed out belongs to
+                // the session they ended. It must not clear whatever is stored now
+                // or tell them a session ended.
+                guard phase != .signedOut else { return }
                 // The token was rejected and could not be renewed. The session is
                 // over; send the user to sign in.
                 endSession()

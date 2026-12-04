@@ -574,6 +574,8 @@ struct AppModelTests {
         await model.start()
 
         #expect(model.phase == .signedOut)
+        // The user ended this session. The late refusal must not read as a second one.
+        #expect(model.errorMessage == nil)
         #expect(store.read() == nil)
         #expect(server.requests.map(\.path) == ["/api/identity/auth/refresh", "/api/identity/auth/logout"])
 
