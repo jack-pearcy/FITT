@@ -222,12 +222,16 @@ public class IdentityAuthService {
     }
 
     // Shared by register, login, and refresh so token structure has one place to change.
+    // The subject is the user id, not the email: the payload is Base64, not
+    // encrypted, and it is stored on every device. Nothing reads sub, the server
+    // and the apps go by uid, so a token from before this change (sub was the
+    // email) keeps working until it expires.
     private String buildToken(UserEntity user) {
         Instant now = Instant.now();
 
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .issuer(jwtProperties.getIssuer())
-                .subject(user.getUsername())
+                .subject(String.valueOf(user.getId()))
                 .issuedAt(now)
                 .expiresAt(now.plusSeconds(jwtProperties.getTtlSeconds()))
                 .claim("uid", user.getId())
