@@ -9,7 +9,17 @@ WORKDIR /build
 # across code changes. Reordering these two blocks kills that cache.
 COPY .mvn/ .mvn/
 COPY mvnw pom.xml ./
-RUN ./mvnw dependency:go-offline -B
+# The wrapper downloads Maven itself in this step. On GitHub's runners that
+# download has failed for a moment now and then (2026-11-29, 12-01, 12-03),
+# each time passing on a rerun, and the wrapper's quiet mode hid the reason.
+# So try up to four times with a growing pause, and run the wrapper verbose
+# so a failure prints wget's real error in the build log.
+RUN for attempt in 1 2 3 4; do \
+      if MVNW_VERBOSE=true ./mvnw dependency:go-offline -B; then exit 0; fi; \
+      echo "Maven download or dependency resolution failed, attempt ${attempt} of 4" >&2; \
+      sleep $((attempt * 10)); \
+    done; \
+    exit 1
 
 COPY src/ src/
 RUN ./mvnw clean package -DskipTests -B
