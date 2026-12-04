@@ -59,6 +59,9 @@ public struct RootView: View {
 /// Chooses the screen for a signed-in user from what the server says is done.
 private struct SignedInView: View {
     @Environment(AppModel.self) private var model
+    /// Whether the delete screen is pushed over onboarding. It lives with this
+    /// view, so it is gone with the rest of onboarding once the account is.
+    @State private var isDeletingAccount = false
 
     var body: some View {
         if model.onboarding?.onboardingComplete == true {
@@ -81,11 +84,38 @@ private struct SignedInView: View {
                 .canvas()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Sign Out") {
-                            Task { await model.signOut() }
+                        // An account can be deleted from here, before any body data
+                        // is given. The label is text, so the bar's large content
+                        // viewer shows it at the largest text sizes.
+                        Menu {
+                            Button("Sign Out") {
+                                Task { await model.signOut() }
+                            }
+                            .accessibilityLabel("Sign Out")
+                            .accessibilityIdentifier("signOut")
+                            Button("Delete Account", role: .destructive) {
+                                isDeletingAccount = true
+                            }
+                            .accessibilityLabel("Delete Account")
+                            .accessibilityIdentifier("deleteAccount")
+                        } label: {
+                            Text("Account")
                         }
-                        .accessibilityIdentifier("signOut")
+                        .accessibilityLabel("Account")
+                        .accessibilityHint("Sign out or delete your account")
+                        .accessibilityIdentifier("accountMenu")
                         .secondaryAction()
+                    }
+                }
+                .navigationDestination(isPresented: $isDeletingAccount) {
+                    DeleteAccountView()
+                }
+                // The delete screen clears the message a failed status load left.
+                // Coming back with the status still unknown, ask for it again, so
+                // the user is not left on a spinner with no Try Again.
+                .onChange(of: isDeletingAccount) {
+                    if !isDeletingAccount, model.onboarding == nil {
+                        Task { await model.refreshOnboarding() }
                     }
                 }
             }

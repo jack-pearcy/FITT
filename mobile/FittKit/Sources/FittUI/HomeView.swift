@@ -718,8 +718,9 @@ private struct ChangePasswordView: View {
 
 /// Deleting the account. The password is asked for again, and a second
 /// confirmation stands between the button and the request, because nothing
-/// brings the data back.
-private struct DeleteAccountView: View {
+/// brings the data back. The Account tab shows it, and so does the menu on the
+/// onboarding screens, so an account can be deleted before any body data is given.
+struct DeleteAccountView: View {
     @Environment(AppModel.self) private var model
     @State private var password = ""
     @State private var isConfirming = false
@@ -769,8 +770,9 @@ private struct DeleteAccountView: View {
                 // the form it lands on top of the title.
                 .confirmationDialog("Delete your account?", isPresented: $isConfirming, titleVisibility: .visible) {
                     Button("Delete Account", role: .destructive) {
-                        // On success the model signs out and the whole tab view goes
-                        // away, so there is nothing to dismiss here.
+                        // On success the model signs out and what is behind this screen,
+                        // the tab view or onboarding, goes away with it, so there is
+                        // nothing to dismiss here.
                         Task { _ = await model.deleteAccount(password: password) }
                     }
                     .accessibilityIdentifier("confirmDelete")
@@ -783,7 +785,7 @@ private struct DeleteAccountView: View {
         .canvas()
         .navigationTitle("Delete Account")
         .onAppear { model.clearErrors() }
-        // A message about a failed attempt must not follow the user back to the Account tab.
+        // A message about a failed attempt must not follow the user back to the screen before.
         // Only while signed in. When the session has ended this view disappears
         // too, and the message for the sign-in screen has to survive that.
         .onDisappear {
