@@ -354,4 +354,32 @@ class IdentityAuthControllerTest {
             userRepository.findByEmail(email).ifPresent(userRepository::delete);
         }
     }
+
+    // An access token issued before the subject became the user id carries the
+    // email as sub. It lives for up to an hour after the deploy, and has to keep
+    // working: the server reads uid and ver, never sub.
+    @Test
+    void tokenIssuedWithEmailAsSub_stillAuthenticates() throws Exception {
+        String email = "old-sub-" + System.nanoTime() + "@log-check.example";
+        UserEntity user = userRepository.saveAndFlush(new UserEntity(email, "hash"));
+        try {
+            Instant now = Instant.now();
+            JwtClaimsSet claims = JwtClaimsSet.builder()
+                    .issuer("fitt-api")
+                    .subject(email)
+                    .issuedAt(now)
+                    .expiresAt(now.plusSeconds(3600))
+                    .claim("uid", user.getId())
+                    .claim("ver", user.getTokenVersion())
+                    .build();
+            String oldToken = jwtEncoder.encode(JwtEncoderParameters.from(
+                    JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+
+            mockMvc.perform(get("/api/users/" + user.getId() + "/identity/onboarding/status")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + oldToken))
+                    .andExpect(status().isOk());
+        } finally {
+            userRepository.delete(user);
+        }
+    }
 }
