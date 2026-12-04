@@ -1,10 +1,11 @@
 # Continuous integration for FITT.
-# Runs the backend test suite and the iOS client's Swift tests on pull
-# requests into main and on pushes to main. On a push to main or a
-# manual run, the images are built, scanned, and pushed to GitHub Container
-# Registry tagged by commit SHA, and only published if the scan is clean.
-# Pull requests only run the tests, they do not publish. Deploy to the server
-# is a separate workflow behind a manual approval.
+# Runs the backend test suite, the iOS client's Swift tests and an app
+# build on pull requests into main and on pushes to main. On a push to main
+# or a manual run, the images are built, scanned, and pushed to GitHub
+# Container Registry tagged by commit SHA, and only published if the scan is
+# clean. Pull requests only run the tests and the app build, they do not
+# publish. Deploy to the server is a separate workflow behind a manual
+# approval.
 name: CI
 
 # Quoted so YAML does not read the bare word on as a boolean.
@@ -107,6 +108,64 @@ jobs:
       - name: Run the Swift tests
         working-directory: mobile/FittKit
         run: swift test
+
+  # Compiles the iPhone app (with its rest widget and Live Activity code) and
+  # the watch app for the simulator. swift test above only builds the package
+  # for macOS, so code behind an iOS or watchOS only import is never compiled
+  # there. No signing, so no certificate or secret is needed.
+  mobile-build:
+    runs-on: macos-26
+    # Two cold app builds; the limit stops a hung xcodebuild.
+    timeout-minutes: 40
+    env:
+      # Pinned release, checked against the sha256 GitHub lists for the asset.
+      # To update: change both lines together from the release page.
+      XCODEGEN_VERSION: '2.49.0'
+      XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      # A pinned zip, not brew install, so the generator only changes when the
+      # two lines above change. The download stops the job if its hash differs.
+      - name: Install XcodeGen
+        run: |
+          curl --fail --silent --show-error --location \
+            --output "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          echo "${XCODEGEN_SHA256}  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 --check
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+
+      # project.yml declares no schemes; xcodebuild creates FITT and FITTWatch
+      # from the targets.
+      - name: Generate the Xcode project
+        working-directory: mobile
+        run: |
+          xcodegen --version
+          xcodegen generate
+
+      - name: Build the iPhone app
+        working-directory: mobile
+        run: >-
+          xcodebuild build
+          -project FITT.xcodeproj
+          -scheme FITT
+          -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/dd-ios"
+          CODE_SIGNING_ALLOWED=NO
+
+      - name: Build the watch app
+        working-directory: mobile
+        run: >-
+          xcodebuild build
+          -project FITT.xcodeproj
+          -scheme FITTWatch
+          -destination 'generic/platform=watchOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/dd-watch"
+          CODE_SIGNING_ALLOWED=NO
 
   # Build both images, scan them, and publish only if the scan is clean.
   # Runs after the tests pass, and only for main. Pull requests skip this so
