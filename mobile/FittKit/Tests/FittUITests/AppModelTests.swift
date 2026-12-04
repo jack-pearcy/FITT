@@ -61,6 +61,10 @@ struct AppModelTests {
             func read() throws -> SessionTokens? { nil }
             func save(_ tokens: SessionTokens) throws { throw KeychainError(status: -34018) }
             func clear() throws {}
+            func replace(refreshToken expected: String, with tokens: SessionTokens) throws -> Bool {
+                throw KeychainError(status: -34018)
+            }
+            func clear(ifRefreshTokenIs expected: String) throws -> Bool { false }
         }
         let server = StubServer()
         let token = makeToken(userId: 10, expiresAt: now.addingTimeInterval(3600))
@@ -550,6 +554,91 @@ struct AppModelTests {
         #expect(store.read() == nil)
     }
 
+    @Test("sign out while a refresh is held leaves nothing stored, so the next launch is signed out")
+    func signOutDuringHeldRefresh() async {
+        let server = StubServer()
+        let now = now
+        let fresh = makeToken(userId: 7, expiresAt: now.addingTimeInterval(3600))
+        let onboardingDone = onboardingDone
+        let store = InMemoryTokenStore(token: makeToken(userId: 7, expiresAt: now.addingTimeInterval(-3600)), refreshToken: "refresh-1")
+        let model = AppModel(backend: server.backend(tokenStore: store, now: { now }), tokenStore: store, now: { now })
+        server.respond { request in
+            if request.path.hasSuffix("/logout") { return StubResponse(status: 204) }
+            guard request.path.hasSuffix("/refresh") else { return .json(200, onboardingDone) }
+            var answer = StubResponse.json(200, #"{"token":"\#(fresh)","refreshToken":"refresh-2"}"#)
+            // The refresh answer is held until the user has signed out.
+            answer.before = { await model.signOut() }
+            return answer
+        }
+
+        await model.start()
+
+        #expect(model.phase == .signedOut)
+        // The user ended this session. The late refusal must not read as a second one.
+        #expect(model.errorMessage == nil)
+        #expect(store.read() == nil)
+        #expect(server.requests.map(\.path) == ["/api/identity/auth/refresh", "/api/identity/auth/logout"])
+
+        let relaunched = AppModel(backend: server.backend(tokenStore: store, now: { now }), tokenStore: store, now: { now })
+        await relaunched.start()
+
+        #expect(relaunched.phase == .signedOut)
+    }
+
+    @Test("a refusal for a session that a new sign in replaced leaves the new session alone")
+    func lateRefusalAfterAnotherSignIn() async throws {
+        /// Hides the stored pair from one read: what the refresher sees in the
+        /// moment between a sign out and the next sign in.
+        final class BlinkingStore: TokenStore, @unchecked Sendable {
+            private let inner: InMemoryTokenStore
+            private let lock = NSLock()
+            private var hidesNextRead = false
+            init(_ inner: InMemoryTokenStore) { self.inner = inner }
+            func hideOneRead() { lock.withLock { hidesNextRead = true } }
+            func read() throws -> SessionTokens? {
+                let hidden = lock.withLock {
+                    defer { hidesNextRead = false }
+                    return hidesNextRead
+                }
+                return hidden ? nil : inner.read()
+            }
+            func save(_ tokens: SessionTokens) throws { inner.save(tokens) }
+            func clear() throws { inner.clear() }
+            func replace(refreshToken expected: String, with tokens: SessionTokens) throws -> Bool {
+                inner.replace(refreshToken: expected, with: tokens)
+            }
+            func clear(ifRefreshTokenIs expected: String) throws -> Bool { inner.clear(ifRefreshTokenIs: expected) }
+        }
+        let server = StubServer()
+        let now = now
+        let fresh = makeToken(userId: 7, expiresAt: now.addingTimeInterval(3600))
+        let other = makeToken(userId: 8, expiresAt: now.addingTimeInterval(3600))
+        let onboardingDone = onboardingDone
+        let store = BlinkingStore(InMemoryTokenStore(
+            token: makeToken(userId: 7, expiresAt: now.addingTimeInterval(-3600)), refreshToken: "refresh-1"))
+        let model = AppModel(backend: server.backend(tokenStore: store, now: { now }), tokenStore: store, now: { now })
+        server.respond { request in
+            if request.path.hasSuffix("/logout") { return StubResponse(status: 204) }
+            if request.path.hasSuffix("/login") { return .json(200, #"{"token":"\#(other)","refreshToken":"refresh-8"}"#) }
+            guard request.path.hasSuffix("/refresh") else { return .json(200, onboardingDone) }
+            var answer = StubResponse.json(200, #"{"token":"\#(fresh)","refreshToken":"refresh-2"}"#)
+            // User 7's refresh answer is held while they sign out and user 8
+            // signs in. The refresher then finds the store empty for a moment.
+            answer.before = {
+                await model.signOut()
+                await model.signIn(email: "other@example.com", password: "correct horse battery")
+                store.hideOneRead()
+            }
+            return answer
+        }
+
+        await model.start()
+
+        #expect(model.phase == .signedIn(userId: 8))
+        #expect(model.errorMessage == nil)
+        #expect(try store.read()?.refreshToken == "refresh-8")
+    }
+
     // MARK: Delete account
 
     /// A signed-in model for user 10 whose onboarding has loaded.
@@ -792,6 +881,10 @@ struct AppModelTests {
             func read() throws -> SessionTokens? { tokens }
             func save(_ tokens: SessionTokens) throws { throw KeychainError(status: -34018) }
             func clear() throws {}
+            func replace(refreshToken expected: String, with tokens: SessionTokens) throws -> Bool {
+                throw KeychainError(status: -34018)
+            }
+            func clear(ifRefreshTokenIs expected: String) throws -> Bool { false }
         }
         let server = StubServer()
         let onboardingDone = onboardingDone
