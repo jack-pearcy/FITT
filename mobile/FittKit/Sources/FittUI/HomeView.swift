@@ -724,6 +724,8 @@ struct DeleteAccountView: View {
     @Environment(AppModel.self) private var model
     @State private var password = ""
     @State private var isConfirming = false
+    /// True once a delete was sent for the password as typed.
+    @State private var hasTried = false
     @FocusState private var passwordFocused: Bool
 
     var body: some View {
@@ -746,7 +748,12 @@ struct DeleteAccountView: View {
                 Text("Enter your password to confirm it is you.")
             }
 
-            ErrorSection()
+            // Only the answer to a delete attempt belongs here. A read that fails
+            // behind this screen, such as the onboarding status, sets the same
+            // message, and it would read as a failed delete nobody asked for.
+            if hasTried {
+                ErrorSection()
+            }
 
             Section {
                 Button(role: .destructive) {
@@ -773,6 +780,7 @@ struct DeleteAccountView: View {
                         // On success the model signs out and what is behind this screen,
                         // the tab view or onboarding, goes away with it, so there is
                         // nothing to dismiss here.
+                        hasTried = true
                         Task { _ = await model.deleteAccount(password: password) }
                     }
                     .accessibilityIdentifier("confirmDelete")
@@ -784,6 +792,9 @@ struct DeleteAccountView: View {
         }
         .canvas()
         .navigationTitle("Delete Account")
+        // No way back while the delete is out, so its answer is shown here and
+        // the screen before cannot start a request beside it.
+        .navigationBarBackButtonHidden(model.isWorking)
         .onAppear { model.clearErrors() }
         // A message about a failed attempt must not follow the user back to the screen before.
         // Only while signed in. When the session has ended this view disappears
@@ -791,7 +802,10 @@ struct DeleteAccountView: View {
         .onDisappear {
             if case .signedIn = model.phase { model.clearErrors() }
         }
-        .onChange(of: password) { model.clearErrors() }
+        .onChange(of: password) {
+            model.clearErrors()
+            hasTried = false
+        }
     }
 }
 

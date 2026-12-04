@@ -62,9 +62,17 @@ private struct SignedInView: View {
     /// Whether the delete screen is pushed over onboarding. It lives with this
     /// view, so it is gone with the rest of onboarding once the account is.
     @State private var isDeletingAccount = false
+    /// What the failed status read said when the delete screen was opened. That
+    /// screen clears the shared message, so it is kept here for the way back.
+    @State private var heldProblem: String?
+    /// True once the delete screen was left with the status still unknown.
+    @State private var retryOffered = false
 
     var body: some View {
-        if model.onboarding?.onboardingComplete == true {
+        // Not while the delete screen is up. A status read can finish under it,
+        // and swapping to the tabs then would throw the screen and the typed
+        // password away with no reason given.
+        if model.onboarding?.onboardingComplete == true, !isDeletingAccount {
             HomeView()
         } else {
             // Onboarding has no tabs, so it carries its own way out.
@@ -77,7 +85,18 @@ private struct SignedInView: View {
                             BiometricsStepView()
                         }
                     } else {
-                        OnboardingUnknownView()
+                        OnboardingUnknownView(
+                            content: .state(
+                                errorMessage: model.errorMessage,
+                                retryOffered: retryOffered,
+                                heldProblem: heldProblem
+                            ),
+                            retry: {
+                                retryOffered = false
+                                heldProblem = nil
+                                await model.refreshOnboarding()
+                            }
+                        )
                     }
                 }
                 // The loading and failed states have no title of their own to hang this on.
@@ -94,6 +113,7 @@ private struct SignedInView: View {
                             .accessibilityLabel("Sign Out")
                             .accessibilityIdentifier("signOut")
                             Button("Delete Account", role: .destructive) {
+                                heldProblem = model.onboarding == nil ? model.errorMessage : nil
                                 isDeletingAccount = true
                             }
                             .accessibilityLabel("Delete Account")
@@ -111,11 +131,14 @@ private struct SignedInView: View {
                     DeleteAccountView()
                 }
                 // The delete screen clears the message a failed status load left.
-                // Coming back with the status still unknown, ask for it again, so
-                // the user is not left on a spinner with no Try Again.
+                // Coming back with the status still unknown, offer Try Again, so
+                // the user is not left on a spinner with no way on. Nothing is
+                // sent here: this only sets what the screen shows, so it does not
+                // matter when the delete screen clears the message. A first read
+                // that is still out moves the screen on when its answer lands.
                 .onChange(of: isDeletingAccount) {
                     if !isDeletingAccount, model.onboarding == nil {
-                        Task { await model.refreshOnboarding() }
+                        retryOffered = true
                     }
                 }
             }
@@ -123,24 +146,48 @@ private struct SignedInView: View {
     }
 }
 
+/// What the screen for an unknown onboarding status shows.
+enum OnboardingUnknownContent: Equatable {
+    case loading
+    /// The status could not be loaded. The message comes with Try Again.
+    case failed(String)
+
+    /// A message from the model always shows. With none, the screen is loading,
+    /// unless the delete screen was opened and left: that screen clears the
+    /// model's message, so what it said before is shown again, or a plain line
+    /// when nothing was said.
+    nonisolated static func state(errorMessage: String?, retryOffered: Bool, heldProblem: String?) -> Self {
+        if let errorMessage {
+            .failed(errorMessage)
+        } else if retryOffered {
+            .failed(heldProblem ?? "Could not load your account. Try again.")
+        } else {
+            .loading
+        }
+    }
+}
+
 /// Shown while the onboarding status is loading, or when it could not be loaded.
 private struct OnboardingUnknownView: View {
     @Environment(AppModel.self) private var model
+    let content: OnboardingUnknownContent
+    let retry: () async -> Void
 
     var body: some View {
-        if let message = model.errorMessage {
+        switch content {
+        case .failed(let message):
             VStack(spacing: 16) {
                 Text(message)
                     .multilineTextAlignment(.center)
                     .accessibilityIdentifier("error")
                 Button("Try Again") {
-                    Task { await model.refreshOnboarding() }
+                    Task { await retry() }
                 }
                 .disabled(model.isWorking)
                 .accessibilityIdentifier("retry")
             }
             .padding()
-        } else {
+        case .loading:
             ProgressView()
         }
     }
