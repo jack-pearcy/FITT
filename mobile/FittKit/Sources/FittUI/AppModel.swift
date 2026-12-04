@@ -339,6 +339,10 @@ public final class AppModel {
     // MARK: Settings
 
     public func loadBiometrics() async {
+        // A read whose screen has already gone away is not sent at all. Without
+        // this, a cancelled read still went out and relied on the network call
+        // failing, and a fast answer could land anyway.
+        guard !Task.isCancelled else { return }
         await load { userId in
             let changes = self.biometricsChanges
             let saved = try await self.backend.biometrics(userId: userId)
