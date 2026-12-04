@@ -27,8 +27,32 @@ struct OnboardingUnknownTests {
         #expect(state(retryOffered: true, held: offline) == .failed(offline))
     }
 
-    @Test("back from the delete screen with nothing said before, Try Again is offered with a plain line")
-    func backFromDeleteWithNoMessage() {
-        #expect(state(retryOffered: true) == .failed("Could not load your account. Try again."))
+    @Test("with nothing held there is nothing to retry, so the screen stays loading")
+    func nothingHeldStaysLoading() {
+        #expect(state(retryOffered: true) == .loading)
+    }
+
+    @Test("back from the delete screen, Try Again is offered only when a read is known to have failed")
+    func retryNeedsAKnownFailure() {
+        #expect(SignedInContent.offersRetry(statusKnown: false, heldProblem: offline))
+        // The first read is still out: no failure happened, so no retry beside it.
+        #expect(!SignedInContent.offersRetry(statusKnown: false, heldProblem: nil))
+        #expect(!SignedInContent.offersRetry(statusKnown: true, heldProblem: offline))
+    }
+
+    @Test("a message that appears under the delete screen is kept for the way back")
+    func failureUnderTheDeleteScreenIsHeld() {
+        #expect(SignedInContent.problemToHold(isDeletingAccount: true, statusKnown: false, errorMessage: offline) == offline)
+        #expect(SignedInContent.problemToHold(isDeletingAccount: false, statusKnown: false, errorMessage: offline) == nil)
+        #expect(SignedInContent.problemToHold(isDeletingAccount: true, statusKnown: true, errorMessage: offline) == nil)
+        // A cleared message does not wipe what was held.
+        #expect(SignedInContent.problemToHold(isDeletingAccount: true, statusKnown: false, errorMessage: nil) == nil)
+    }
+
+    @Test("the tabs do not replace onboarding while the delete screen is up")
+    func tabsWaitForTheDeleteScreen() {
+        #expect(SignedInContent.showsHome(onboardingComplete: true, isDeletingAccount: false))
+        #expect(!SignedInContent.showsHome(onboardingComplete: true, isDeletingAccount: true))
+        #expect(!SignedInContent.showsHome(onboardingComplete: false, isDeletingAccount: false))
     }
 }

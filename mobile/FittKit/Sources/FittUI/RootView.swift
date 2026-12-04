@@ -62,17 +62,21 @@ private struct SignedInView: View {
     /// Whether the delete screen is pushed over onboarding. It lives with this
     /// view, so it is gone with the rest of onboarding once the account is.
     @State private var isDeletingAccount = false
-    /// What the failed status read said when the delete screen was opened. That
-    /// screen clears the shared message, so it is kept here for the way back.
+    /// What a failed status read said, before the delete screen was opened or
+    /// while it was up. That screen clears the shared message, so it is kept
+    /// here for the way back.
     @State private var heldProblem: String?
-    /// True once the delete screen was left with the status still unknown.
+    /// True once the delete screen was left after a status read had failed.
     @State private var retryOffered = false
 
     var body: some View {
         // Not while the delete screen is up. A status read can finish under it,
         // and swapping to the tabs then would throw the screen and the typed
         // password away with no reason given.
-        if model.onboarding?.onboardingComplete == true, !isDeletingAccount {
+        if SignedInContent.showsHome(
+            onboardingComplete: model.onboarding?.onboardingComplete == true,
+            isDeletingAccount: isDeletingAccount
+        ) {
             HomeView()
         } else {
             // Onboarding has no tabs, so it carries its own way out.
@@ -131,18 +135,57 @@ private struct SignedInView: View {
                     DeleteAccountView()
                 }
                 // The delete screen clears the message a failed status load left.
-                // Coming back with the status still unknown, offer Try Again, so
-                // the user is not left on a spinner with no way on. Nothing is
-                // sent here: this only sets what the screen shows, so it does not
-                // matter when the delete screen clears the message. A first read
-                // that is still out moves the screen on when its answer lands.
+                // Coming back with the status still unknown, offer Try Again when
+                // a read is known to have failed, so the user is not left on a
+                // spinner with no way on. Nothing is sent here: this only sets
+                // what the screen shows. A read that is still out is not a
+                // failure: the spinner stays and its answer moves the screen on.
                 .onChange(of: isDeletingAccount) {
-                    if !isDeletingAccount, model.onboarding == nil {
-                        retryOffered = true
+                    if !isDeletingAccount {
+                        retryOffered = SignedInContent.offersRetry(
+                            statusKnown: model.onboarding != nil,
+                            heldProblem: heldProblem
+                        )
+                    }
+                }
+                // A status read that fails while the delete screen is up would be
+                // wiped by that screen on the way back, so it is kept here.
+                .onChange(of: model.errorMessage) {
+                    if let problem = SignedInContent.problemToHold(
+                        isDeletingAccount: isDeletingAccount,
+                        statusKnown: model.onboarding != nil,
+                        errorMessage: model.errorMessage
+                    ) {
+                        heldProblem = problem
                     }
                 }
             }
         }
+    }
+}
+
+/// The small decisions SignedInView makes, kept apart from the view so tests reach them.
+enum SignedInContent {
+    /// The tabs show once onboarding is complete, but not while the delete
+    /// screen is up over onboarding.
+    nonisolated static func showsHome(onboardingComplete: Bool, isDeletingAccount: Bool) -> Bool {
+        onboardingComplete && !isDeletingAccount
+    }
+
+    /// Try Again is offered on the way back from the delete screen only when
+    /// the status is still unknown and a read is known to have failed.
+    nonisolated static func offersRetry(statusKnown: Bool, heldProblem: String?) -> Bool {
+        !statusKnown && heldProblem != nil
+    }
+
+    /// The message to keep when one appears under the delete screen, only with
+    /// the status unknown. It may be the answer to a failed delete and not to
+    /// the status read: the two cannot be told apart from here. Either way a
+    /// request has just failed and the status is still unknown, so the message
+    /// with Try Again is a true thing to show on the way back.
+    nonisolated static func problemToHold(isDeletingAccount: Bool, statusKnown: Bool, errorMessage: String?) -> String? {
+        guard isDeletingAccount, !statusKnown else { return nil }
+        return errorMessage
     }
 }
 
@@ -153,14 +196,13 @@ enum OnboardingUnknownContent: Equatable {
     case failed(String)
 
     /// A message from the model always shows. With none, the screen is loading,
-    /// unless the delete screen was opened and left: that screen clears the
-    /// model's message, so what it said before is shown again, or a plain line
-    /// when nothing was said.
+    /// unless the delete screen was opened and left after a read had failed:
+    /// that screen clears the model's message, so what it said is shown again.
     nonisolated static func state(errorMessage: String?, retryOffered: Bool, heldProblem: String?) -> Self {
         if let errorMessage {
             .failed(errorMessage)
-        } else if retryOffered {
-            .failed(heldProblem ?? "Could not load your account. Try again.")
+        } else if retryOffered, let heldProblem {
+            .failed(heldProblem)
         } else {
             .loading
         }
