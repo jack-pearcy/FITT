@@ -161,7 +161,10 @@ class ApiExceptionHandlerTest {
     // production, and a name the migrations no longer have fails here too.
     @Test
     void everyConstraintInTheMigrations_isLoggedByName(CapturedOutput output) throws IOException {
-        Pattern named = Pattern.compile("(?i)\\bconstraint\\s+`?((?:uk|fk|pk|ck)_[a-z0-9_]+)");
+        // Every way a migration can name a key: "constraint <name>", "create
+        // unique index <name>" and "unique key|index <name>", with any name.
+        Pattern named = Pattern.compile(
+                "(?i)\\b(?:constraint|unique\\s+(?:index|key))\\s+`?([a-z][a-z0-9_]*[0-9_][a-z0-9_]*)`?");
         List<Path> migrations = new ArrayList<>();
         for (String folder : List.of("src/main/resources/db/migration", "src/main/java/db/migration")) {
             try (Stream<Path> files = Files.list(Path.of(folder))) {
