@@ -258,7 +258,12 @@ public final class AppModel {
         return "\(userId).plan.\(planId.map(String.init) ?? "new")"
     }
 
+    /// Goes up each time a session ends or a new one begins. A request notes it
+    /// before it waits, so an answer for an earlier session is known as stale.
+    private var sessionNumber = 0
+
     private func endSession() {
+        sessionNumber += 1
         try? tokenStore.clear()
         drafts?.removeAll()
         pendingActionIds = [:]
@@ -327,10 +332,11 @@ public final class AppModel {
     /// number, so a failure here is shown but does not block it.
     public func loadMaintenanceCalories() async {
         guard case .signedIn(let userId) = phase else { return }
+        let session = sessionNumber
         do {
             maintenanceCalories = try await backend.maintenanceCalories(userId: userId)
         } catch let error as BackendError {
-            show(error, duringSignIn: false)
+            show(error, duringSignIn: false, session: session)
         } catch {
             errorMessage = "Something went wrong. Try again."
         }
@@ -1136,6 +1142,7 @@ public final class AppModel {
     @discardableResult
     private func load(_ work: (Int64) async throws -> Void) async -> Bool {
         guard case .signedIn(let userId) = phase else { return false }
+        let session = sessionNumber
         errorMessage = nil
         isOffline = false
         do {
@@ -1146,7 +1153,7 @@ public final class AppModel {
             // like a lost connection. The connection is fine and nobody is
             // waiting for the answer, so nothing is shown.
             if case .transport = error, Task.isCancelled { return false }
-            show(error, duringSignIn: false)
+            show(error, duringSignIn: false, session: session)
         } catch {
             errorMessage = "Something went wrong. Try again."
         }
@@ -1167,10 +1174,11 @@ public final class AppModel {
             let tokens = try await request()
             let claims = try TokenClaims(token: tokens.accessToken)
             try tokenStore.save(tokens)
+            sessionNumber += 1
             phase = .signedIn(userId: claims.userId)
             await loadOnboardingStatus(userId: claims.userId)
         } catch let error as BackendError {
-            show(error, duringSignIn: true)
+            show(error, duringSignIn: true, session: sessionNumber)
         } catch is KeychainError {
             // The server accepted the credentials but the token could not be stored,
             // so there is no session to continue with.
@@ -1183,12 +1191,13 @@ public final class AppModel {
     /// Runs one onboarding write, then reads the status back so the server
     /// decides which step comes next.
     private func save(userId: Int64, _ write: () async throws -> Void) async {
+        let session = sessionNumber
         isWorking = true
         defer { isWorking = false }
         do {
             try await write()
         } catch let error as BackendError {
-            show(error, duringSignIn: false)
+            show(error, duringSignIn: false, session: session)
             return
         } catch {
             errorMessage = "Something went wrong. Try again."
@@ -1198,6 +1207,7 @@ public final class AppModel {
     }
 
     private func loadOnboardingStatus(userId: Int64) async {
+        let session = sessionNumber
         do {
             let status = try await backend.onboardingStatus(userId: userId)
             onboarding = status
@@ -1205,18 +1215,23 @@ public final class AppModel {
                 units = saved
             }
         } catch let error as BackendError {
-            show(error, duringSignIn: false)
+            show(error, duringSignIn: false, session: session)
         } catch {
             errorMessage = "Something went wrong. Try again."
         }
     }
 
-    private func show(_ error: BackendError, duringSignIn: Bool) {
+    /// `session` is the session number the failed request started in.
+    private func show(_ error: BackendError, duringSignIn: Bool, session: Int) {
         switch error {
         case .unauthorized:
             if duringSignIn {
                 errorMessage = "Email or password is incorrect."
             } else {
+                // A refusal for an earlier session, one the user signed out of
+                // or replaced with a new sign in, says nothing about this one. It
+                // must not clear what is stored now or tell them a session ended.
+                guard session == sessionNumber else { return }
                 // The token was rejected and could not be renewed. The session is
                 // over; send the user to sign in.
                 endSession()
