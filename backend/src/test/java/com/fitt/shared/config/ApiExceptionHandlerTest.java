@@ -7,9 +7,19 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLIntegrityConstraintViolationException;
+import java.time.Duration;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 // What the handler writes to the server log when a unique key is hit. The driver
 // message quotes the duplicate value, so none of it may reach the log.
@@ -35,7 +45,7 @@ class ApiExceptionHandlerTest {
         handler.handleDataIntegrity(duplicate(DRIVER_MESSAGE, "users.uk_users_email"));
 
         assertThat(output.getAll())
-                .contains("Data integrity violation on constraint users.uk_users_email")
+                .contains("Data integrity violation on constraint uk_users_email")
                 .doesNotContain(EMAIL)
                 .doesNotContain("Duplicate entry");
     }
@@ -48,7 +58,7 @@ class ApiExceptionHandlerTest {
         handler.handleDataIntegrity(wrapped);
 
         assertThat(output.getAll())
-                .contains("Data integrity violation on constraint users.uk_users_email")
+                .contains("Data integrity violation on constraint uk_users_email")
                 .doesNotContain(EMAIL);
     }
 
@@ -86,5 +96,85 @@ class ApiExceptionHandlerTest {
                 .contains("Data integrity violation on constraint unknown")
                 .doesNotContain("x.example")
                 .doesNotContain(EMAIL);
+    }
+
+    // A quoted local part may hold spaces and quotes, so an email can carry the
+    // marker text and a made-up name between its own quotes. Hibernate takes the
+    // first match, which is the made-up one. It is shaped like a name, and still
+    // must not be logged, because the schema has no such constraint.
+    @Test
+    void constraintNameCutFromACraftedEmail_logsUnknown(CapturedOutput output) {
+        String crafted = "\"x for key 'abc.def' y\"@example.com";
+        String message = "Duplicate entry '" + crafted + "' for key 'users.uk_users_email'";
+
+        handler.handleDataIntegrity(duplicate(message, "abc.def"));
+        handler.handleDataIntegrity(duplicate(message, "uk_made_up"));
+
+        assertThat(output.getAll())
+                .contains("Data integrity violation on constraint unknown")
+                .doesNotContain("abc.def")
+                .doesNotContain("constraint def")
+                .doesNotContain("uk_made_up");
+    }
+
+    // The table in front of the dot is cut from the same message, so it is dropped
+    // and only the key is logged.
+    @Test
+    void tableInFrontOfAKnownConstraint_isNotLogged(CapturedOutput output) {
+        handler.handleDataIntegrity(duplicate(DRIVER_MESSAGE, "abc.uk_users_email"));
+
+        assertThat(output.getAll())
+                .contains("Data integrity violation on constraint uk_users_email")
+                .doesNotContain("abc.");
+    }
+
+    // H2 reports names in upper case. The log spells them as the schema does.
+    @Test
+    void upperCaseConstraintName_isLoggedInLowerCase(CapturedOutput output) {
+        handler.handleDataIntegrity(duplicate(DRIVER_MESSAGE, "PUBLIC.UK_USERS_EMAIL"));
+
+        assertThat(output.getAll()).contains("Data integrity violation on constraint uk_users_email");
+    }
+
+    // Two exceptions that are each the cause of the other. Without the depth bound
+    // the walk never ends, so the timeout is the assertion that matters here.
+    @Test
+    void causeChainThatLoops_endsAndLogsUnknown(CapturedOutput output) {
+        RuntimeException first = new RuntimeException("first");
+        RuntimeException second = new RuntimeException("second");
+        first.initCause(second);
+        second.initCause(first);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () ->
+                handler.handleDataIntegrity(new DataIntegrityViolationException("outer", first)));
+
+        assertThat(output.getAll()).contains("Data integrity violation on constraint unknown");
+    }
+
+    // The handler logs a constraint only when it knows the name. This reads the
+    // migrations, so a new constraint that is not added to the handler fails here
+    // instead of being logged as "unknown" in production.
+    @Test
+    void everyConstraintInTheMigrations_isLoggedByName(CapturedOutput output) throws IOException {
+        Pattern named = Pattern.compile("(?i)\\bconstraint\\s+`?((?:uk|fk|pk|ck)_[a-z0-9_]+)");
+        List<Path> migrations;
+        try (Stream<Path> files = Files.list(Path.of("src/main/resources/db/migration"))) {
+            migrations = files.filter(file -> file.toString().endsWith(".sql")).toList();
+        }
+        assertThat(migrations).isNotEmpty();
+
+        int found = 0;
+        for (Path migration : migrations) {
+            Matcher matcher = named.matcher(Files.readString(migration, StandardCharsets.UTF_8));
+            while (matcher.find()) {
+                String name = matcher.group(1).toLowerCase();
+                handler.handleDataIntegrity(duplicate(DRIVER_MESSAGE, "some_table." + name));
+                assertThat(output.getAll())
+                        .as("constraint %s in %s", name, migration.getFileName())
+                        .contains("Data integrity violation on constraint " + name);
+                found++;
+            }
+        }
+        assertThat(found).isGreaterThan(0);
     }
 }

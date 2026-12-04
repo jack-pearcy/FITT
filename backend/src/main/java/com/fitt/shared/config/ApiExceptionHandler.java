@@ -45,8 +45,9 @@ import com.fitt.workouts.service.exception.InvalidSessionEditException;
 import org.hibernate.exception.ConstraintViolationException;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Pattern;
+import java.util.Set;
 
 // Extends ResponseEntityExceptionHandler so framework exceptions (404 for an unknown
 // path, 405, 415, a missing request parameter, a path variable of the wrong type,
@@ -58,7 +59,28 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     private static final String UNKNOWN_CONSTRAINT = "unknown";
-    private static final Pattern CONSTRAINT_NAME = Pattern.compile("[A-Za-z0-9_$.]{1,128}");
+    // Every named constraint in db/migration. ApiExceptionHandlerTest reads the
+    // migrations and fails when one is missing here.
+    private static final Set<String> KNOWN_CONSTRAINTS = Set.of(
+            "uk_users_email",
+            "uk_user_biometrics_owner",
+            "uk_user_goals_owner",
+            "uk_user_progression_preferences_owner",
+            "uk_body_weight_user_logged_at",
+            "uk_refresh_tokens_hash",
+            "uk_mfa_challenges_hash",
+            "uk_device_link_codes_hash",
+            "uk_set_entries_entry_number",
+            "uk_set_entries_entry_client",
+            "uk_exercise_entries_session_order",
+            "uk_exercise_entries_session_client",
+            "uk_workout_sessions_owner_client",
+            "fk_plan_days_plan",
+            "fk_plan_day_exercises_day",
+            "fk_plan_day_exercises_exercise",
+            "fk_exercise_entries_session",
+            "fk_exercise_entries_exercise",
+            "fk_set_entries_exercise_entry");
     private static final int MAX_CAUSE_DEPTH = 16;
 
     @ExceptionHandler(WorkoutSessionNotFoundException.class)
@@ -210,24 +232,34 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
     }
 
-    // The name Hibernate found for the constraint that was hit, or "unknown".
+    // The name of the constraint that was hit, or "unknown".
     //
     // Hibernate cuts that name out of the driver message by the text around it. On
     // MySQL the collided value comes first in the message, so a value that holds
     // the same marker text moves the cut and the "name" is then part of the value.
-    // A name is logged only when it is shaped like one: letters, digits, "_", "$"
-    // and ".", which leaves no room for an "@", a quote or a space.
+    // A name that only looks like one is not enough: a piece of an email can look
+    // like one too. So a name is logged only when the schema has it, and it is
+    // logged as the schema spells it, without the table MySQL puts in front.
     private static String constraintNameOf(Throwable ex) {
         // Bounded, so a cause chain that loops back on itself cannot spin here.
         Throwable cause = ex;
         for (int depth = 0; cause != null && depth < MAX_CAUSE_DEPTH; depth++) {
             if (cause instanceof ConstraintViolationException violation) {
-                String name = violation.getConstraintName();
-                return name != null && CONSTRAINT_NAME.matcher(name).matches() ? name : UNKNOWN_CONSTRAINT;
+                return knownConstraint(violation.getConstraintName());
             }
             cause = cause.getCause();
         }
         return UNKNOWN_CONSTRAINT;
+    }
+
+    private static String knownConstraint(String name) {
+        if (name == null) {
+            return UNKNOWN_CONSTRAINT;
+        }
+        // MySQL names a key "table.key". Only the key is compared and logged, the
+        // part in front of the dot could be part of the value as well.
+        String key = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        return KNOWN_CONSTRAINTS.contains(key) ? key : UNKNOWN_CONSTRAINT;
     }
 
     @ExceptionHandler(BadCredentialsException.class)
