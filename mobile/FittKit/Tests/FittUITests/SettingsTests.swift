@@ -257,13 +257,16 @@ struct SettingsTests {
         // The task is cancelled before the load runs, as SwiftUI cancels the
         // task of a screen that has gone away. It cancels itself first thing:
         // cancelling from outside races the task, which on a busy runner can
-        // start and finish the load before the cancel lands.
+        // start and finish the load before the cancel lands. A cancelled load
+        // sends nothing, which the request count below checks.
+        let sentBefore = server.requests.count
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             await model.loadBiometrics()
         }
         await task.value
 
+        #expect(server.requests.count == sentBefore)
         #expect(model.errorMessage == nil)
         #expect(!model.isOffline)
         #expect(!model.hasNoBiometrics)
