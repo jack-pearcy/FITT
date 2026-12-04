@@ -5,6 +5,10 @@ import com.fitt.identity.repository.UserRepository;
 import com.fitt.identity.service.exception.EmailAlreadyExistsException;
 import com.fitt.identity.service.exception.InvalidRefreshTokenException;
 import com.fitt.shared.properties.JwtProperties;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.OctetSequenceKey;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -18,8 +22,11 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -175,7 +182,7 @@ class IdentityAuthServiceTest {
 
         ArgumentCaptor<JwtEncoderParameters> params = ArgumentCaptor.forClass(JwtEncoderParameters.class);
         verify(jwtEncoder).encode(params.capture());
-        assertThat(params.getValue().getClaims().getSubject()).isEqualTo("jack@example.com");
+        assertThat(params.getValue().getClaims().getSubject()).isEqualTo("7");
         assertThat((Object) params.getValue().getClaims().getClaim("uid")).isEqualTo(7L);
     }
 
@@ -201,5 +208,38 @@ class IdentityAuthServiceTest {
         service.logout("refresh-1");
 
         verify(refreshTokenService).revoke("refresh-1");
+    }
+
+    // The payload of a JWT is Base64, not encrypted, and it sits in the phone and
+    // watch Keychains and in the browser. It names the account by id only. A real
+    // encoder is used here so the test reads the token a client would hold.
+    @Test
+    void issuedToken_subIsUserId_andPayloadHasNoAt() {
+        byte[] key = "a-test-only-signing-key-32-bytes".getBytes(StandardCharsets.UTF_8);
+        OctetSequenceKey jwk = new OctetSequenceKey.Builder(key).algorithm(JWSAlgorithm.HS256).build();
+        JwtEncoder realEncoder = new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(jwk)));
+        JwtProperties props = new JwtProperties();
+        props.setSecretValue("irrelevant-for-this-test-but-long-enough");
+        props.setIssuer("fitt-api");
+        props.setTtlSeconds(3600);
+        IdentityAuthService real = new IdentityAuthService(
+                authenticationManager, realEncoder, props, userRepository, passwordEncoder, refreshTokenService,
+                mfaService, deviceLinkService, loginAttempts);
+
+        Authentication auth = org.mockito.Mockito.mock(Authentication.class);
+        UserEntity user = new UserEntity("jack@example.com", "hash");
+        ReflectionTestUtils.setField(user, "id", 7L);
+        when(auth.getPrincipal()).thenReturn(user);
+        when(authenticationManager.authenticate(any(Authentication.class))).thenReturn(auth);
+        when(refreshTokenService.issue(7L)).thenReturn("refresh-1");
+
+        String token = real.login("jack@example.com", "whatever").tokens().accessToken();
+
+        String[] parts = token.split("\\.");
+        assertThat(parts).hasSize(3);
+        String payload = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+        assertThat(payload).contains("\"sub\":\"7\"").doesNotContain("@").doesNotContain("jack");
+        String header = new String(Base64.getUrlDecoder().decode(parts[0]), StandardCharsets.UTF_8);
+        assertThat(header).doesNotContain("@");
     }
 }
