@@ -61,6 +61,10 @@ struct AppModelTests {
             func read() throws -> SessionTokens? { nil }
             func save(_ tokens: SessionTokens) throws { throw KeychainError(status: -34018) }
             func clear() throws {}
+            func replace(refreshToken expected: String, with tokens: SessionTokens) throws -> Bool {
+                throw KeychainError(status: -34018)
+            }
+            func clear(ifRefreshTokenIs expected: String) throws -> Bool { false }
         }
         let server = StubServer()
         let token = makeToken(userId: 10, expiresAt: now.addingTimeInterval(3600))
@@ -550,6 +554,35 @@ struct AppModelTests {
         #expect(store.read() == nil)
     }
 
+    @Test("sign out while a refresh is held leaves nothing stored, so the next launch is signed out")
+    func signOutDuringHeldRefresh() async {
+        let server = StubServer()
+        let now = now
+        let fresh = makeToken(userId: 7, expiresAt: now.addingTimeInterval(3600))
+        let onboardingDone = onboardingDone
+        let store = InMemoryTokenStore(token: makeToken(userId: 7, expiresAt: now.addingTimeInterval(-3600)), refreshToken: "refresh-1")
+        let model = AppModel(backend: server.backend(tokenStore: store, now: { now }), tokenStore: store, now: { now })
+        server.respond { request in
+            if request.path.hasSuffix("/logout") { return StubResponse(status: 204) }
+            guard request.path.hasSuffix("/refresh") else { return .json(200, onboardingDone) }
+            var answer = StubResponse.json(200, #"{"token":"\#(fresh)","refreshToken":"refresh-2"}"#)
+            // The refresh answer is held until the user has signed out.
+            answer.before = { await model.signOut() }
+            return answer
+        }
+
+        await model.start()
+
+        #expect(model.phase == .signedOut)
+        #expect(store.read() == nil)
+        #expect(server.requests.map(\.path) == ["/api/identity/auth/refresh", "/api/identity/auth/logout"])
+
+        let relaunched = AppModel(backend: server.backend(tokenStore: store, now: { now }), tokenStore: store, now: { now })
+        await relaunched.start()
+
+        #expect(relaunched.phase == .signedOut)
+    }
+
     // MARK: Delete account
 
     /// A signed-in model for user 10 whose onboarding has loaded.
@@ -792,6 +825,10 @@ struct AppModelTests {
             func read() throws -> SessionTokens? { tokens }
             func save(_ tokens: SessionTokens) throws { throw KeychainError(status: -34018) }
             func clear() throws {}
+            func replace(refreshToken expected: String, with tokens: SessionTokens) throws -> Bool {
+                throw KeychainError(status: -34018)
+            }
+            func clear(ifRefreshTokenIs expected: String) throws -> Bool { false }
         }
         let server = StubServer()
         let onboardingDone = onboardingDone
