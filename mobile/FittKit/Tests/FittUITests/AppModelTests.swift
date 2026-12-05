@@ -679,6 +679,49 @@ struct AppModelTests {
         #expect(!server.requests.contains { $0.path.hasSuffix("/logout") })
     }
 
+    @Test("an account can be deleted before onboarding is complete", arguments: [false, true])
+    func deleteAccountDuringOnboarding(biometricsDone: Bool) async throws {
+        let server = StubServer()
+        let incomplete = status(biometrics: biometricsDone, goals: false)
+        server.respond { request in
+            request.path.hasSuffix("/account/delete") ? StubResponse(status: 204) : .json(200, incomplete)
+        }
+        let store = liveStore()
+        let model = await signedIn(server, store: store)
+        #expect(model.onboardingComplete == false)
+
+        let deleted = await model.deleteAccount(password: "a-long-test-password")
+
+        #expect(deleted)
+        #expect(model.phase == .signedOut)
+        #expect(model.notice == "Your account was deleted.")
+        #expect(model.errorMessage == nil)
+        // Nothing of the unfinished onboarding is left for the next account on this device.
+        #expect(model.onboarding == nil)
+        #expect(store.read() == nil)
+        #expect(try #require(server.requests.last).path == "/api/users/10/identity/account/delete")
+    }
+
+    @Test("an account can be deleted when the onboarding status never loaded")
+    func deleteAccountWithUnknownOnboarding() async {
+        let server = StubServer()
+        server.respond { request in
+            request.path.hasSuffix("/account/delete") ? StubResponse(status: 204) : .json(500, #"{"status":500}"#)
+        }
+        let store = liveStore()
+        let model = await signedIn(server, store: store)
+        #expect(model.phase == .signedIn(userId: 10))
+        #expect(model.onboarding == nil)
+
+        let deleted = await model.deleteAccount(password: "a-long-test-password")
+
+        #expect(deleted)
+        #expect(model.phase == .signedOut)
+        #expect(model.notice == "Your account was deleted.")
+        #expect(model.errorMessage == nil)
+        #expect(store.read() == nil)
+    }
+
     @Test("a wrong password is shown under the field and the user stays signed in")
     func deleteAccountWrongPassword() async {
         let server = StubServer()
