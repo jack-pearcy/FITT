@@ -26,7 +26,10 @@ describe('GoalsComponent', () => {
     targetWeightKg: 80,
     timelineWeeks: 12,
     calorieGoalMode: 'AUTO',
-    calorieGoal: null
+    calorieGoal: null,
+    maintenanceKcal: 2500,
+    maintenanceIsUserSet: false,
+    adjustmentKcal: null
   };
 
   const mockAuth = {
@@ -186,6 +189,100 @@ describe('GoalsComponent', () => {
 
       // Validation guard should fire before the service call.
       expect(mockIdentity.saveGoals).not.toHaveBeenCalled();
+    });
+  });
+
+  // The server clears maintenanceOverrideKcal and adjustmentKcal when the
+  // keys are missing, so the web form must send back what it read.
+  describe('saveGoals keeps the values set on the iPhone', () => {
+
+    it('saveGoals_afterTimelineEdit_sendsBackOverrideAndAdjustment', () => {
+      mockIdentity.getGoals.mockReturnValue(of({
+        ...initialGoals,
+        goalDirection: 'CUT',
+        maintenanceKcal: 2600,
+        maintenanceIsUserSet: true,
+        adjustmentKcal: -300
+      }));
+      fixture.detectChanges();
+      component.startEdit();
+      component.timelineWeeks.setValue(20);
+
+      component.saveGoals();
+
+      expect(mockIdentity.saveGoals).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
+        timelineWeeks: 20,
+        calorieGoalMode: 'AUTO',
+        maintenanceOverrideKcal: 2600,
+        adjustmentKcal: -300
+      }));
+    });
+
+    it('saveGoals_afterDirectionChange_dropsAdjustmentAndKeepsOverride', () => {
+      mockIdentity.getGoals.mockReturnValue(of({
+        ...initialGoals,
+        goalDirection: 'CUT',
+        maintenanceKcal: 2600,
+        maintenanceIsUserSet: true,
+        adjustmentKcal: -300
+      }));
+      fixture.detectChanges();
+      component.startEdit();
+      component.goalDirection.setValue('BULK');
+
+      component.saveGoals();
+
+      // A cut's -300 must not carry into a bulk: the web shows no
+      // adjustment field, so the server's own percentage for the new
+      // direction takes over.
+      expect(mockIdentity.saveGoals).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
+        goalDirection: 'BULK',
+        maintenanceOverrideKcal: 2600,
+        adjustmentKcal: null
+      }));
+    });
+
+    it('saveGoals_afterTimelineEdit_sendsNullOverrideWhenMaintenanceIsEstimated', () => {
+      mockIdentity.getGoals.mockReturnValue(of({
+        ...initialGoals,
+        maintenanceKcal: 2500,
+        maintenanceIsUserSet: false,
+        adjustmentKcal: 200
+      }));
+      fixture.detectChanges();
+      component.startEdit();
+      component.timelineWeeks.setValue(20);
+
+      component.saveGoals();
+
+      // The estimate is not the user's own number, so it must not be
+      // saved as an override.
+      expect(mockIdentity.saveGoals).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
+        maintenanceOverrideKcal: null,
+        adjustmentKcal: 200
+      }));
+    });
+
+    it('saveGoals_manualMode_sendsNullAdjustment', () => {
+      mockIdentity.getGoals.mockReturnValue(of({
+        ...initialGoals,
+        maintenanceKcal: 2600,
+        maintenanceIsUserSet: true,
+        adjustmentKcal: -300
+      }));
+      fixture.detectChanges();
+      component.startEdit();
+      component.calorieGoalMode.setValue('MANUAL');
+      component.calorieGoal.setValue(2100);
+
+      component.saveGoals();
+
+      expect(mockIdentity.saveGoals).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
+        calorieGoalMode: 'MANUAL',
+        calorieGoal: 2100,
+        maintenanceOverrideKcal: 2600,
+        adjustmentKcal: null
+      }));
     });
   });
 });

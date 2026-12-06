@@ -77,6 +77,29 @@ describe('IdentityService', () => {
     req.flush(null);
   });
 
+  it('saveGoals_bodyCarriesV14Fields', () => {
+    const service = TestBed.inject(IdentityService);
+    // The server reads a missing maintenanceOverrideKcal or adjustmentKcal
+    // as "clear it", so the body must carry both keys as sent.
+    const goals: SaveGoalsRequest = {
+      goalDirection: 'CUT',
+      targetWeightKg: 75,
+      timelineWeeks: 12,
+      calorieGoalMode: 'AUTO',
+      calorieGoal: null,
+      maintenanceOverrideKcal: 2600,
+      adjustmentKcal: -300
+    };
+
+    service.saveGoals(USER_ID, goals).subscribe();
+
+    const req = controller.expectOne(`/api/users/${USER_ID}/identity/goals`);
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body.maintenanceOverrideKcal).toBe(2600);
+    expect(req.request.body.adjustmentKcal).toBe(-300);
+    req.flush(null);
+  });
+
   it('getOnboardingStatus GETs the status URL and delivers the typed response to the subscriber', () => {
     const service = TestBed.inject(IdentityService);
     const mockResponse: OnboardingStatusResponse = {
@@ -116,7 +139,10 @@ describe('IdentityService', () => {
       targetWeightKg: 85,
       timelineWeeks: 16,
       calorieGoalMode: 'MANUAL',
-      calorieGoal: 3200
+      calorieGoal: 3200,
+      maintenanceKcal: 2700,
+      maintenanceIsUserSet: false,
+      adjustmentKcal: null
     };
 
     let received: GoalsResponse | undefined;
