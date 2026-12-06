@@ -133,8 +133,11 @@ services:
 EOF
 site_compose() { docker compose -f docker-compose.yml -f "$WORK/site/caddy-local.yml" "$@"; }
 # Stopped however the script ends, so a stop between cases 10 and 11 cannot
-# leave the broken Caddyfile restarting in a loop.
-trap 'docker compose stop caddy >/dev/null 2>&1 || true' EXIT INT TERM
+# leave the broken Caddyfile restarting in a loop. INT and TERM exit, so the
+# EXIT trap cleans up once and no later case starts caddy again.
+trap 'docker compose stop caddy >/dev/null 2>&1 || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export SITE_CURL_OPTS="--insecure --connect-to localhost:443:127.0.0.1:$SITE_TEST_PORT"
 
 echo "--- 8b. DOMAIN read the way Compose reads it"
