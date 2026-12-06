@@ -3391,6 +3391,34 @@ struct AppModelTests {
         #expect(store.read() == nil)
     }
 
+    @Test("an account deletion that lands after another user signs in leaves their session alone")
+    func lateDeletionAfterNewSignIn() async throws {
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        let other = makeToken(userId: 8, expiresAt: now.addingTimeInterval(3600))
+        let store = liveStore()
+        let model = await signedIn(server, store: store)
+        server.respond { request in
+            if request.path.hasSuffix("/logout") { return StubResponse(status: 204) }
+            if request.path.hasSuffix("/login") { return .json(200, #"{"token":"\#(other)","refreshToken":"refresh-8"}"#) }
+            guard request.path.hasSuffix("/account/delete") else { return .json(200, onboardingDone) }
+            var answer = StubResponse(status: 204)
+            // User 10's deletion is held while they sign out and user 8 signs in.
+            answer.before = {
+                await model.signOut()
+                await model.signIn(email: "other@example.com", password: "correct horse battery")
+            }
+            return answer
+        }
+
+        let deleted = await model.deleteAccount(password: "a-long-test-password")
+
+        #expect(!deleted)
+        #expect(model.phase == .signedIn(userId: 8))
+        #expect(store.read()?.refreshToken == "refresh-8")
+        #expect(model.notice == nil)
+    }
+
     @Test("a set answer that lands after sign-out starts no rest and no Live Activity")
     func lateSetAfterSignOut() async throws {
         let server = StubServer()
