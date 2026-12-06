@@ -9,6 +9,8 @@
 #   3. dump the database, because the new backend may migrate it on start
 #   4. start the new containers
 #   5. wait until the backend reports healthy, and fail the deploy if it does not
+#   6. fetch the API health route and the web root through the new Caddy
+#      container, and fail the deploy if either does not answer
 #
 # Steps 1 to 3 change nothing that is running, so a failure there leaves the
 # site as it was. Nothing here rolls back by itself: a migration may already
@@ -23,7 +25,8 @@
 # deploy/test-deploy.sh exercises the functions below against the local stack.
 #
 # The output of this script lands in a public Actions log. It prints file names
-# and container states, never application logs and never a value from .env.
+# and container states, never application logs, never a response body and never
+# a value from .env. curl must be installed on the server.
 set -euo pipefail
 
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/fitt}"
@@ -34,6 +37,12 @@ KEEP_BACKUPS="${KEEP_BACKUPS:-10}"
 # The backend's own health check allows 60 seconds to start and then needs up to
 # three failed checks 30 seconds apart to call itself unhealthy.
 HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-240}"
+# How long the new Caddy container gets to serve the site once the backend is
+# healthy. A first certificate for a new domain can take part of this.
+SITE_TIMEOUT_SECONDS="${SITE_TIMEOUT_SECONDS:-60}"
+# Extra curl options for the site check. Only the local test sets it, to accept
+# the certificate from Caddy's internal CA. Production never sets it.
+SITE_CURL_OPTS="${SITE_CURL_OPTS:-}"
 
 compose() {
     docker compose -f "$COMPOSE_FILE" "$@"
@@ -42,6 +51,24 @@ compose() {
 # The tag the server is running now, read before anything is changed.
 current_tag() {
     sed -n 's/^IMAGE_TAG=//p' .env | head -n 1
+}
+
+# The domain Caddy serves. Unlike IMAGE_TAG, this line is written by hand, so
+# one pair of surrounding quotes is taken off the way Compose does; otherwise
+# curl would ask for a name Caddy does not serve and every deploy would fail.
+site_domain() {
+    local value
+    value="$(sed -n 's/^DOMAIN=//p' .env | head -n 1)"
+    value="${value%\"}"; value="${value#\"}"
+    value="${value%\'}"; value="${value#\'}"
+    printf '%s\n' "$value"
+}
+
+require_curl() {
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "curl is not installed, so the site cannot be checked. Install curl and deploy again." >&2
+        return 1
+    fi
 }
 
 # The workflow leaves the compose file from the commit being deployed beside the
@@ -150,18 +177,72 @@ wait_for_backend() {
     return 1
 }
 
+# Fetches the site the way a visitor reaches it: over HTTPS through the new Caddy
+# container. The API health route proves the proxy to the backend, and the root
+# proves the static web image. The name is pointed at this machine, so the check
+# does not depend on DNS. Only pass or fail is printed, never a response body,
+# and curl's own errors are dropped because they can carry the domain.
+wait_for_site() {
+    require_curl || return 1
+    local domain
+    domain="$(site_domain)"
+    if [[ -z "$domain" ]]; then
+        echo "DOMAIN is not set in .env, so the site cannot be checked." >&2
+        return 1
+    fi
+    local -a extra=()
+    if [[ -n "$SITE_CURL_OPTS" ]]; then
+        # Not secret, and a value left in a login shell would quietly turn off
+        # the certificate check, so say so in the job log.
+        echo "Note: SITE_CURL_OPTS is set for the site check: $SITE_CURL_OPTS" >&2
+    fi
+    read -r -a extra <<< "$SITE_CURL_OPTS"
+    local start=$SECONDS failed path left
+    while :; do
+        failed=""
+        for path in /api/health /; do
+            # The odd expansion keeps an empty array working under "set -u" in bash 3.
+            if ! curl -fsS -o /dev/null --max-time 10 ${extra[@]+"${extra[@]}"} \
+                --resolve "$domain:443:127.0.0.1" "https://$domain$path" 2>/dev/null; then
+                failed="$path"
+                break
+            fi
+        done
+        if [[ -z "$failed" ]]; then
+            echo "Site check passed for /api/health and / after $((SECONDS - start))s."
+            return 0
+        fi
+        left=$((start + SITE_TIMEOUT_SECONDS - SECONDS))
+        if (( left <= 0 )); then
+            break
+        fi
+        sleep $(( left < 5 ? left : 5 ))
+    done
+    echo "Site check failed for $failed within ${SITE_TIMEOUT_SECONDS}s." >&2
+    return 1
+}
+
 # What a person needs to pick up a failed deploy, without putting the
-# application's own log lines into a public job log.
+# application's own log lines into a public job log. The third argument says
+# which check failed: "backend" (the default) or "site".
 report_failure() {
-    local previous="$1" dump="$2"
+    local previous="$1" dump="$2" reason="${3:-backend}"
     local log="$DEPLOY_DIR/deploy-failure-$(date -u +%Y%m%dT%H%M%SZ).log"
-    compose logs --no-color --tail 300 backend > "$log" 2>&1 || true
+    local headline="the new backend is not healthy" saved="Backend log"
+    # The file is made private before any log line goes into it.
+    : > "$log"
     chmod 600 "$log"
+    compose logs --no-color --tail 300 backend >> "$log" 2>&1 || true
+    if [[ "$reason" == site ]]; then
+        headline="the site check through Caddy did not pass"
+        saved="Backend and Caddy logs"
+        compose logs --no-color --tail 100 caddy >> "$log" 2>&1 || true
+    fi
     {
-        echo "DEPLOY FAILED: the new backend is not healthy. Nothing was rolled back."
+        echo "DEPLOY FAILED: $headline. Nothing was rolled back."
         echo "Container states:"
         compose ps --all || true
-        echo "Backend log saved on the server: $log"
+        echo "$saved saved on the server: $log"
         echo "Tag that was running before: ${previous:-none}"
         echo "Dump taken before this deploy: ${dump:-none}"
         echo "To go back, run this workflow again with the earlier tag. If a migration"
@@ -177,8 +258,15 @@ main() {
         echo "IMAGE_TAG must be a full 40-character lowercase commit SHA" >&2
         exit 1
     fi
+    # Refused here, before anything changes, and not after the new containers
+    # are already up.
+    require_curl || exit 1
 
     cd "$DEPLOY_DIR"
+    if [[ -z "$(site_domain)" ]]; then
+        echo "DOMAIN is not set in .env, so the site cannot be checked. Nothing was changed." >&2
+        exit 1
+    fi
     local previous
     previous="$(current_tag)"
     echo "Deploying $IMAGE_TAG over ${previous:-nothing}."
@@ -207,6 +295,10 @@ main() {
 
     if ! wait_for_backend; then
         report_failure "$previous" "$dump"
+        exit 1
+    fi
+    if ! wait_for_site; then
+        report_failure "$previous" "$dump" site
         exit 1
     fi
 

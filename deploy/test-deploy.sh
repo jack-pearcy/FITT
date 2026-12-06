@@ -12,6 +12,12 @@
 # Read the output: every case prints what it saw, and the expected values are in
 # the comments beside it. It stops the local backend and database as it goes,
 # and deletes nothing: everything it writes goes under the work directory.
+#
+# The site check cases (9 to 11) start the backend again and run caddy from the
+# local compose file (built on first use) with overrides written to the work
+# directory: DOMAIN=localhost, and only 127.0.0.1:SITE_TEST_PORT (default 8443)
+# published, never host port 80 or 443. They leave caddy stopped with that test
+# setup; "docker compose up -d caddy" puts the normal one back.
 REPO="$1"
 WORK="$2"
 cd "$REPO" || exit 2
@@ -101,3 +107,74 @@ echo "--- 7. main refuses a tag that is not a commit SHA, and a missing token"
 # Expect one refusal for each, and nothing else.
 ( IMAGE_TAG='latest; echo pwned' GHCR_TOKEN=x GHCR_ACTOR=x main ) 2>&1 | tail -1
 ( unset GHCR_TOKEN; IMAGE_TAG="$(printf 'a%.0s' $(seq 1 40))" GHCR_ACTOR=x main ) 2>&1 | tail -1 | sed 's/^.*GHCR_TOKEN: /GHCR_TOKEN: /'
+
+# The site check reads DOMAIN from .env in the current directory, so these cases
+# run it from $WORK/site, which holds a test .env with nothing else in it. curl
+# is sent to the published test port with --connect-to, so the URL and the
+# certificate name stay "localhost"; --insecure accepts Caddy's internal CA.
+SITE_TEST_PORT="${SITE_TEST_PORT:-8443}"
+mkdir -p "$WORK/site"
+printf 'DOMAIN=localhost\n' > "$WORK/site/.env"
+cat > "$WORK/site/caddy-local.yml" <<EOF
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:$SITE_TEST_PORT:443"
+    environment:
+      DOMAIN: localhost
+EOF
+# The site block is never closed, so Caddy refuses to start.
+printf 'localhost {\n\trespond "unused"\n' > "$WORK/site/Caddyfile.broken"
+cat > "$WORK/site/caddy-broken.yml" <<EOF
+services:
+  caddy:
+    volumes:
+      - $WORK/site/Caddyfile.broken:/etc/caddy/Caddyfile:ro
+EOF
+site_compose() { docker compose -f docker-compose.yml -f "$WORK/site/caddy-local.yml" "$@"; }
+# Stopped however the script ends, so a stop between cases 10 and 11 cannot
+# leave the broken Caddyfile restarting in a loop. INT and TERM exit, so the
+# EXIT trap cleans up once and no later case starts caddy again.
+trap 'docker compose stop caddy >/dev/null 2>&1 || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export SITE_CURL_OPTS="--insecure --connect-to localhost:443:127.0.0.1:$SITE_TEST_PORT"
+
+echo "--- 8b. DOMAIN read the way Compose reads it"
+# Expect [x.example] three times, then []: quotes come off, a missing line is empty.
+mkdir -p "$WORK/domain"
+for line in 'DOMAIN=x.example' 'DOMAIN="x.example"' "DOMAIN='x.example'" 'OTHER=1'; do
+    printf '%s\n' "$line" > "$WORK/domain/.env"
+    ( cd "$WORK/domain" && echo "[$(site_domain)]" )
+done
+
+echo "--- 9. site check on a healthy stack"
+# Expect "backend healthy", then rc=0 and a pass line for /api/health and /.
+docker compose start mysql backend >/dev/null 2>&1
+( HEALTH_TIMEOUT_SECONDS=240 wait_for_backend >/dev/null ) && echo "backend healthy"
+site_compose up -d --no-deps caddy >/dev/null 2>&1
+( cd "$WORK/site" && SITE_TIMEOUT_SECONDS=60 wait_for_site ); echo "rc=$?"
+
+echo "--- 10. site check with a broken Caddyfile"
+# Expect caddy restarting or exited, then rc=1 after about 20 seconds and
+# well under 40.
+site_compose -f "$WORK/site/caddy-broken.yml" up -d --no-deps caddy >/dev/null 2>&1
+sleep 3
+echo "caddy state: $(site_compose ps --all caddy --format '{{.State}}')"
+began=$SECONDS
+( cd "$WORK/site" && SITE_TIMEOUT_SECONDS=20 wait_for_site ) 2>/dev/null; echo "rc=$?"
+echo "seconds taken: $((SECONDS - began))"
+
+echo "--- 11. site check with caddy stopped, and the report names the site check"
+# Expect rc=1, a first line about the site check through Caddy (not the backend),
+# a report file of mode 600 in the work directory that holds Caddy lines, and the
+# default reason still naming the backend.
+site_compose up -d --no-deps caddy >/dev/null 2>&1
+docker compose stop caddy >/dev/null 2>&1
+( cd "$WORK/site" && SITE_TIMEOUT_SECONDS=5 wait_for_site ) 2>/dev/null; echo "rc=$?"
+( DEPLOY_DIR="$WORK" report_failure prev dump site ) 2>&1 | head -1
+report="$(ls -1t "$WORK"/deploy-failure-*.log | head -1)"
+echo "report in work directory: $([[ "$report" == "$WORK"/* ]] && echo yes || echo no)"
+echo "report mode: $(stat -c %a "$report" 2>/dev/null || stat -f %Lp "$report")"
+echo "report has caddy lines: $(grep -c '^caddy' "$report")"
+( DEPLOY_DIR="$WORK" report_failure prev dump ) 2>&1 | head -1
