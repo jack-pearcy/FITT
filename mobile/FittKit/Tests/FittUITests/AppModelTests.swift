@@ -285,6 +285,40 @@ struct AppModelTests {
         #expect(!FileManager.default.fileExists(atPath: folder.path()))
     }
 
+    @Test("a locked Keychain mid-session keeps the user signed in and the drafts")
+    func lockedKeychainKeepsSession() async {
+        let folder = draftsFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        // A request with no token is refused, as the real server does.
+        server.respond { request in
+            request.headers["Authorization"] == nil ? .json(401, #"{"status":401}"#) : .json(200, onboardingDone)
+        }
+        let store = LockedStore(
+            token: makeToken(userId: 7, expiresAt: now.addingTimeInterval(600)), refreshToken: "refresh-1", locked: false)
+        let now = now
+        let model = AppModel(
+            backend: server.backend(tokenStore: store, now: { now }),
+            tokenStore: store,
+            drafts: DraftStore(directory: folder, now: { now }),
+            now: { now }
+        )
+        await model.start()
+        model.keepPlanDraft(namedDraft("Half built"), editing: nil)
+        let sentBefore = server.requests.count
+
+        store.lockDevice()
+        await model.loadPlans()
+
+        #expect(model.phase == .signedIn(userId: 7))
+        #expect(model.errorMessage == "Something went wrong. Try again.")
+        #expect(store.clears == 0)
+        #expect(store.stored?.refreshToken == "refresh-1")
+        #expect(model.savedPlanDraft(editing: nil)?.name == "Half built")
+        #expect(server.requests.count == sentBefore)
+    }
+
     // MARK: Onboarding
 
     private func status(biometrics: Bool, goals: Bool) -> String {

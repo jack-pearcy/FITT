@@ -105,6 +105,18 @@ struct DeviceLinkTests {
         #expect(server.requests.isEmpty)
     }
 
+    @Test("deviceLinkCode throws the Keychain error, not unauthorized, when the store cannot be read")
+    func lockedStoreThrowsKeychainError() async {
+        let server = StubServer()
+        server.respond { _ in .json(200, codeBody) }
+        let store = LockedStore(token: makeToken(userId: 10, expiresAt: Date().addingTimeInterval(3600)), refreshToken: "refresh-1")
+
+        await #expect(throws: LockedStore.lockedError) {
+            try await server.backend(tokenStore: store).deviceLinkCode()
+        }
+        #expect(server.requests.isEmpty)
+    }
+
     @Test("a session with no refresh token cannot ask for a code")
     func needsRefreshToken() async throws {
         let server = StubServer()
@@ -187,6 +199,17 @@ struct DeviceLinkTests {
         let responder = WatchLinkResponder(backend: server.backend())
 
         #expect(await responder.reply(to: WatchLink.request) == .signedOut)
+        #expect(server.requests.isEmpty)
+    }
+
+    @Test("a locked phone answers that it failed, not that nobody is signed in, and calls nothing")
+    func responderLocked() async {
+        let server = StubServer()
+        server.respond { _ in .json(200, codeBody) }
+        let store = LockedStore(token: makeToken(userId: 10, expiresAt: Date().addingTimeInterval(3600)), refreshToken: "refresh-1")
+        let responder = WatchLinkResponder(backend: server.backend(tokenStore: store))
+
+        #expect(await responder.reply(to: WatchLink.request) == .failed)
         #expect(server.requests.isEmpty)
     }
 
