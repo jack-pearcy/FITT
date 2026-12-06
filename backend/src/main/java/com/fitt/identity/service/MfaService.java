@@ -248,6 +248,13 @@ public class MfaService {
         return userId;
     }
 
+    // A sign-in that got past the password and waits for its code has to start
+    // again. For a changed password or factor, inside the caller's transaction.
+    @Transactional
+    public void endPendingChallenges(Long userId) {
+        challengeRepository.deleteAllForUser(userId);
+    }
+
     // Account deletion. Called inside the transaction that removes the account.
     @Transactional
     public void eraseAll(Long userId) {

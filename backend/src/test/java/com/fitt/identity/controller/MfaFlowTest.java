@@ -426,12 +426,42 @@ class MfaFlowTest {
                 .andExpect(jsonPath("$.properties.errors.code").value("Code is incorrect"));
         mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(true));
 
-        passwordAndCode(account, "totp/disable", account.password(), nextCode(user.secret()))
-                .andExpect(status().isNoContent());
+        String body = passwordAndCode(account, "totp/disable", account.password(), nextCode(user.secret()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        // Turning it off ends every other sign-in, the old pair included; the answer carries the new one.
+        Account signedIn = withPairFrom(account, body);
 
-        mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(false));
+        mfaStatus(signedIn).andExpect(jsonPath("$.totpEnabled").value(false));
         login(account).andExpect(jsonPath("$.token").isNotEmpty());
         assertThat(rowsFor(account.id())).isZero();
+    }
+
+    // A wrong code is counted and saved, and nothing else happens: no sign-in
+    // ends, because the factor did not change.
+    @Test
+    void wrongCodeOnDisable_endsNothing() throws Exception {
+        Protected user = protectedAccount();
+        Account account = user.account();
+        String otherDevice = secondStep(challenge(account), nextCode(user.secret()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String otherAccess = JsonPath.read(otherDevice, "$.token");
+        String pending = challenge(account);
+
+        passwordAndCode(account, "totp/disable", account.password(), wrongCode(user.secret()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.code").value("Code is incorrect"));
+
+        assertThat(jdbc.queryForObject("select failed_attempts from user_totp where user_id = ?",
+                Integer.class, account.id())).isEqualTo(1);
+        onboardingStatus(account.id(), account.tokens().accessToken()).andExpect(status().isOk());
+        onboardingStatus(account.id(), otherAccess).andExpect(status().isOk());
+        mockMvc.perform(post("/api/identity/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + JsonPath.read(otherDevice, "$.refreshToken") + "\"}"))
+                .andExpect(status().isOk());
+        secondStep(pending, nextCode(user.secret())).andExpect(status().isOk());
+        mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(true));
     }
 
     @Test
@@ -440,7 +470,7 @@ class MfaFlowTest {
         String mfaToken = challenge(user.account());
 
         passwordAndCode(user.account(), "totp/disable", user.account().password(), nextCode(user.secret()))
-                .andExpect(status().isNoContent());
+                .andExpect(status().isOk());
 
         secondStep(mfaToken, nextCode(user.secret())).andExpect(status().isUnauthorized());
     }
@@ -627,7 +657,13 @@ class MfaFlowTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
                 .andReturn().getResponse().getContentAsString();
-        return new Protected(account, secret, JsonPath.read(body, "$.recoveryCodes"));
+        // Turning it on ends every other sign-in, so the account goes on with the pair it was answered with.
+        return new Protected(withPairFrom(account, body), secret, JsonPath.read(body, "$.recoveryCodes"));
+    }
+
+    private static Account withPairFrom(Account account, String body) {
+        return new Account(account.id(), account.email(), account.password(),
+                new AuthTokens(JsonPath.read(body, "$.token"), JsonPath.read(body, "$.refreshToken")));
     }
 
     // A code can be used once, so every use moves the clock on by one step first,
