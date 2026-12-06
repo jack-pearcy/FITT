@@ -228,4 +228,53 @@ class GoalServiceCalorieInputsTest {
         assertThat(response.weeklyRatePercent()).isNull();
         assertThat(response.rateWarning()).isNull();
     }
+
+    @Test
+    void autoNoAdjustment_tinyBiometrics_throwsOnCalorieGoalMode_andNothingSaved() {
+        // A very small body gives an estimate under the 500 kcal floor.
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(400);
+        SaveGoalsRequest request = new SaveGoalsRequest(
+                GoalDirection.MAINTAIN, null, null, CalorieGoalMode.AUTO, null, null, null);
+
+        assertThatThrownBy(() -> service.saveGoals(USER_ID, request))
+                .isInstanceOf(InvalidGoalException.class)
+                .hasMessageContaining("maintenance")
+                .satisfies(ex -> assertThat(((InvalidGoalException) ex).getField()).isEqualTo("calorieGoalMode"));
+
+        verify(goalRepository, never()).save(any(UserGoalEntity.class));
+    }
+
+    @Test
+    void autoBulk_hugeBiometrics_throws() {
+        // 9,000 plus the built-in 15 percent is 10,350, over the 10,000 ceiling.
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(9000);
+        SaveGoalsRequest request = new SaveGoalsRequest(
+                GoalDirection.BULK, null, null, CalorieGoalMode.AUTO, null, null, null);
+
+        assertThatThrownBy(() -> service.saveGoals(USER_ID, request))
+                .isInstanceOf(InvalidGoalException.class)
+                .satisfies(ex -> assertThat(((InvalidGoalException) ex).getField()).isEqualTo("calorieGoalMode"));
+
+        verify(goalRepository, never()).save(any(UserGoalEntity.class));
+    }
+
+    @Test
+    void autoWithAdjustment_outOfRange_throwsOnAdjustmentKcal() {
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(9800);
+        SaveGoalsRequest request = new SaveGoalsRequest(
+                GoalDirection.BULK, null, null, CalorieGoalMode.AUTO, null, null, 300);
+
+        assertThatThrownBy(() -> service.saveGoals(USER_ID, request))
+                .isInstanceOf(InvalidGoalException.class)
+                .satisfies(ex -> assertThat(((InvalidGoalException) ex).getField()).isEqualTo("adjustmentKcal"));
+    }
+
+    @Test
+    void autoAtTheBounds_isAccepted() {
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(500);
+
+        UserGoalEntity goal = save(GoalDirection.MAINTAIN, CalorieGoalMode.AUTO, null, null, null);
+
+        assertThat(goal.getCalorieGoal()).isEqualTo(500);
+    }
 }

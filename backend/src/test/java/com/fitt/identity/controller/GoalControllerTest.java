@@ -1,11 +1,21 @@
 package com.fitt.identity.controller;
 
+import com.fitt.identity.domain.ActivityLevel;
+import com.fitt.identity.domain.BiologicalSex;
 import com.fitt.identity.domain.CalorieGoalMode;
 import com.fitt.identity.domain.GoalDirection;
 import com.fitt.identity.domain.RateWarning;
+import com.fitt.identity.domain.UnitsPreference;
+import com.fitt.identity.domain.UserBiometricsEntity;
 import com.fitt.identity.dto.GoalsResponse;
+import com.fitt.identity.dto.SaveGoalsRequest;
+import com.fitt.identity.repository.UserBiometricsRepository;
+import com.fitt.identity.repository.UserGoalRepository;
+import com.fitt.identity.service.CalorieGoalCalculator;
 import com.fitt.identity.service.GoalService;
+import com.fitt.identity.service.TdeeService;
 import com.fitt.identity.service.exception.InvalidGoalException;
+import com.fitt.measurements.service.BodyWeightService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,10 +26,14 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -162,5 +176,54 @@ class GoalControllerTest {
                 .andExpect(status().isForbidden());
 
         verifyNoInteractions(goalService);
+    }
+
+    // Sends the mocked GoalService through a real one built on mocked
+    // repositories, so the answer comes from the real calorie resolution.
+    private void routeSavesThroughRealService(int estimate) {
+        UserGoalRepository goals = mock(UserGoalRepository.class);
+        UserBiometricsRepository biometrics = mock(UserBiometricsRepository.class);
+        TdeeService tdee = mock(TdeeService.class);
+        when(biometrics.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(new UserBiometricsEntity(
+                USER_ID, new BigDecimal("180"), new BigDecimal("80"), LocalDate.of(1995, 6, 15),
+                BiologicalSex.MALE, ActivityLevel.MODERATELY_ACTIVE, UnitsPreference.METRIC)));
+        when(goals.findByOwnerUserId(USER_ID)).thenReturn(Optional.empty());
+        when(tdee.calculate(any(), any(), any(), any(), any())).thenReturn(estimate);
+        GoalService real = new GoalService(goals, biometrics, tdee,
+                new CalorieGoalCalculator(), mock(BodyWeightService.class));
+        doAnswer(call -> {
+            real.saveGoals(call.getArgument(0), call.getArgument(1, SaveGoalsRequest.class));
+            return null;
+        }).when(goalService).saveGoals(eq(USER_ID), any());
+    }
+
+    @Test
+    void autoOutOfRange_is400WithErrorsMap() throws Exception {
+        // An estimate of 400 kcal with no adjustment is under the 500 floor.
+        routeSavesThroughRealService(400);
+
+        mockMvc.perform(post("/api/users/{userId}/identity/goals", USER_ID)
+                        .with(jwt().jwt(token -> token.claim("uid", USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"goalDirection": "MAINTAIN", "calorieGoalMode": "AUTO"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.calorieGoalMode").exists());
+    }
+
+    @Test
+    void manualWithoutCalorieGoal_is400WithErrorsCalorieGoal() throws Exception {
+        routeSavesThroughRealService(2500);
+
+        mockMvc.perform(post("/api/users/{userId}/identity/goals", USER_ID)
+                        .with(jwt().jwt(token -> token.claim("uid", USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"goalDirection": "MAINTAIN", "calorieGoalMode": "MANUAL"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.calorieGoal")
+                        .value("Calorie goal is required when mode is MANUAL"));
     }
 }

@@ -93,6 +93,22 @@ class OnboardingServiceImplTest {
     }
 
     @Test
+    void saveBiometrics_callsRecalculateAuto() {
+        UserBiometricsEntity existing = sampleBiometrics();
+        when(biometricsRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(existing));
+        SaveBiometricsRequest request = new SaveBiometricsRequest(
+                new BigDecimal("180"), new BigDecimal("90"),
+                LocalDate.of(1995, 6, 15),
+                BiologicalSex.MALE, ActivityLevel.MODERATELY_ACTIVE, UnitsPreference.METRIC);
+
+        service.saveBiometrics(USER_ID, request);
+
+        // The AUTO goal is worked out again from the new body details in the same call.
+        verify(goalService).recalculateAuto(USER_ID);
+        assertThat(existing.getWeightKg()).isEqualByComparingTo("90");
+    }
+
+    @Test
     void getStatus_bothBiometricsAndGoalsExist_returnsAllComplete() {
         when(biometricsRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(imperialBiometrics()));
         when(goalService.hasGoals(USER_ID)).thenReturn(true);
