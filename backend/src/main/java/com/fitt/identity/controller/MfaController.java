@@ -5,7 +5,10 @@ import com.fitt.identity.dto.MfaPasswordAndCodeRequest;
 import com.fitt.identity.dto.MfaPasswordRequest;
 import com.fitt.identity.dto.MfaStatusResponse;
 import com.fitt.identity.dto.RecoveryCodesResponse;
+import com.fitt.identity.dto.TokenResponse;
 import com.fitt.identity.dto.TotpSetupResponse;
+import com.fitt.identity.service.AuthTokens;
+import com.fitt.identity.service.IdentityAuthService;
 import com.fitt.identity.service.MfaService;
 import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
@@ -24,14 +27,19 @@ import org.springframework.web.bind.annotation.RestController;
 // of signing in itself is public and lives with login in IdentityAuthController.
 // Same ownership guard every other controller uses: the path userId must match
 // the one in the token.
+//
+// Turning it on or off and new recovery codes end every other sign-in, as a
+// password change does, so those answers carry a fresh pair for the caller.
 @RestController
 @RequestMapping("/api/users/{userId}/identity/mfa")
 public class MfaController {
 
     private final MfaService mfaService;
+    private final IdentityAuthService identityAuthService;
 
-    public MfaController(MfaService mfaService) {
+    public MfaController(MfaService mfaService, IdentityAuthService identityAuthService) {
         this.mfaService = mfaService;
+        this.identityAuthService = identityAuthService;
     }
 
     @GetMapping
@@ -64,18 +72,19 @@ public class MfaController {
     ) {
         requireOwner(userId, jwt);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new RecoveryCodesResponse(mfaService.confirmTotp(userId, request.code())));
+                .body(codesAndPair(identityAuthService.confirmTotp(userId, request.code())));
     }
 
     @PostMapping("/totp/disable")
-    public ResponseEntity<Void> disable(
+    public ResponseEntity<TokenResponse> disable(
             @PathVariable Long userId,
             @Valid @RequestBody MfaPasswordAndCodeRequest request,
             @AuthenticationPrincipal Jwt jwt
     ) {
         requireOwner(userId, jwt);
-        mfaService.disable(userId, request.password(), request.code());
-        return ResponseEntity.noContent().build();
+        AuthTokens tokens = identityAuthService.disableTotp(userId, request.password(), request.code());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new TokenResponse(tokens.accessToken(), tokens.refreshToken()));
     }
 
     @PostMapping("/recovery-codes")
@@ -86,8 +95,13 @@ public class MfaController {
     ) {
         requireOwner(userId, jwt);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new RecoveryCodesResponse(
-                        mfaService.regenerateRecoveryCodes(userId, request.password(), request.code())));
+                .body(codesAndPair(
+                        identityAuthService.regenerateRecoveryCodes(userId, request.password(), request.code())));
+    }
+
+    private static RecoveryCodesResponse codesAndPair(IdentityAuthService.RecoveryCodesAndTokens result) {
+        return new RecoveryCodesResponse(result.recoveryCodes(),
+                result.tokens().accessToken(), result.tokens().refreshToken());
     }
 
     private static void requireOwner(Long userId, Jwt jwt) {

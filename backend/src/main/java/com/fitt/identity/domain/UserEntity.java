@@ -73,6 +73,12 @@ public class UserEntity implements UserDetails {
     // that left the old sessions alive would not lock anyone out.
     public void changePassword(String newPasswordHash) {
         this.passwordHash = newPasswordHash;
+        bumpTokenVersion();
+    }
+
+    // Every access token issued before this moment stops working. For a changed
+    // sign-in factor, which ends the other sessions the way a password does.
+    public void bumpTokenVersion() {
         this.tokenVersion++;
     }
 

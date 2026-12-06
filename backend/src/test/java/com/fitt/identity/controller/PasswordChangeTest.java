@@ -4,6 +4,8 @@ import com.fitt.identity.domain.UserEntity;
 import com.fitt.identity.repository.UserRepository;
 import com.fitt.identity.service.AuthTokens;
 import com.fitt.identity.service.IdentityAuthService;
+import com.fitt.identity.service.MfaService;
+import com.fitt.identity.service.Totp;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +17,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import java.io.ByteArrayOutputStream;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,6 +40,9 @@ class PasswordChangeTest {
 
     @Autowired
     private IdentityAuthService authService;
+
+    @Autowired
+    private MfaService mfaService;
 
     @Autowired
     private UserRepository userRepository;
@@ -88,6 +95,30 @@ class PasswordChangeTest {
         assertThat(jdbc.queryForObject(
                 "select count(distinct family_id) from refresh_tokens where owner_user_id = ?",
                 Integer.class, account.id())).isEqualTo(1);
+    }
+
+    // A sign-in that got past the old password and waits for its code must not
+    // finish once that password is gone.
+    @Test
+    void challengeStartedBeforePasswordChange_cannotFinish() throws Exception {
+        Account account = register();
+        // Turned on through the service, so the account's first pair stays the caller's.
+        byte[] secret = base32Decode(mfaService.beginTotpSetup(account.id(), account.password()).secret());
+        long step = Totp.stepAt(Instant.now());
+        mfaService.confirmTotp(account.id(), Totp.codeAt(secret, step));
+
+        String login = login(account.email(), account.password())
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String mfaToken = JsonPath.read(login, "$.mfaToken");
+
+        change(account, account.id(), account.password(), newPassword()).andExpect(status().isOk());
+
+        // The next step's code is accepted on its own (one step of drift either way),
+        // so only the ended challenge can refuse it.
+        mockMvc.perform(post("/api/identity/auth/mfa")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mfaToken\":\"" + mfaToken + "\",\"code\":\"" + Totp.codeAt(secret, step + 1) + "\"}"))
+                .andExpect(status().isUnauthorized());
     }
 
     // A stolen access token must not give unlimited password guesses here: a
@@ -243,6 +274,22 @@ class PasswordChangeTest {
         String password = newPassword();
         AuthTokens tokens = authService.register(email, password);
         return new Account(userRepository.findByEmail(email).orElseThrow().getId(), email, password, tokens);
+    }
+
+    // What an authenticator app does with the secret it is given.
+    private static byte[] base32Decode(String text) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int buffer = 0;
+        int bits = 0;
+        for (char c : text.toCharArray()) {
+            buffer = (buffer << 5) | "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c);
+            bits += 5;
+            if (bits >= 8) {
+                out.write((buffer >> (bits - 8)) & 0xff);
+                bits -= 8;
+            }
+        }
+        return out.toByteArray();
     }
 
     private static String newPassword() {

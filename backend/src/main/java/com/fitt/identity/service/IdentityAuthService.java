@@ -5,8 +5,10 @@ import com.fitt.identity.repository.UserRepository;
 import com.fitt.identity.service.exception.DeviceLinkException;
 import com.fitt.identity.service.exception.EmailAlreadyExistsException;
 import com.fitt.identity.service.exception.IncorrectPasswordException;
+import com.fitt.identity.service.exception.InvalidMfaCodeException;
 import com.fitt.identity.service.exception.InvalidRefreshTokenException;
 import com.fitt.identity.service.exception.MfaChallengeException;
+import com.fitt.identity.service.exception.MfaLockedException;
 import com.fitt.shared.properties.JwtProperties;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -24,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 
 @Service
@@ -198,8 +201,54 @@ public class IdentityAuthService {
 
         user.changePassword(passwordEncoder.encode(newPassword));
         refreshTokenService.endAllLogins(userId);
-        // A code asked for under the old password must not outlive it.
+        // A code asked for under the old password must not outlive it, and
+        // neither must a sign-in that got past it and waits for its code.
         deviceLinkService.eraseAll(userId);
+        mfaService.endPendingChallenges(userId);
+        return tokensFor(user);
+    }
+
+    // The recovery codes, shown once, and the pair that keeps the caller signed in.
+    public record RecoveryCodesAndTokens(List<String> recoveryCodes, AuthTokens tokens) {
+    }
+
+    // A changed sign-in factor ends every other sign-in, the same as a changed
+    // password: two-step sign-in turned on or off, or the recovery codes
+    // replaced. Each runs in one transaction with the change it follows, so the
+    // factor and the sessions change together.
+    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class})
+    public RecoveryCodesAndTokens confirmTotp(Long userId, String code) {
+        List<String> codes = mfaService.confirmTotp(userId, code);
+        return new RecoveryCodesAndTokens(codes, endOtherSessions(userId));
+    }
+
+    // Not rolled back on a wrong password or code, so the miss MfaService
+    // counts stays counted. Those throw before anything is ended.
+    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class,
+            IncorrectPasswordException.class})
+    public AuthTokens disableTotp(Long userId, String password, String code) {
+        mfaService.disable(userId, password, code);
+        return endOtherSessions(userId);
+    }
+
+    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class,
+            IncorrectPasswordException.class})
+    public RecoveryCodesAndTokens regenerateRecoveryCodes(Long userId, String password, String code) {
+        List<String> codes = mfaService.regenerateRecoveryCodes(userId, password, code);
+        return new RecoveryCodesAndTokens(codes, endOtherSessions(userId));
+    }
+
+    // Ends every session of the account the way changePassword does: the refresh
+    // tokens, any device link code and any half-done sign-in go, and the new
+    // token version makes every access token issued before now fail. The fresh
+    // pair returned keeps the caller signed in. Runs in the caller's transaction.
+    private AuthTokens endOtherSessions(Long userId) {
+        UserEntity user = userRepository.findById(userId)
+                .orElseThrow(() -> new AccessDeniedException("access denied"));
+        refreshTokenService.endAllLogins(userId);
+        deviceLinkService.eraseAll(userId);
+        mfaService.endPendingChallenges(userId);
+        user.bumpTokenVersion();
         return tokensFor(user);
     }
 
