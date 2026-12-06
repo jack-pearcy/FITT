@@ -53,9 +53,15 @@ current_tag() {
     sed -n 's/^IMAGE_TAG=//p' .env | head -n 1
 }
 
-# The domain Caddy serves, read the same way as the tag.
+# The domain Caddy serves. Unlike IMAGE_TAG, this line is written by hand, so
+# one pair of surrounding quotes is taken off the way Compose does; otherwise
+# curl would ask for a name Caddy does not serve and every deploy would fail.
 site_domain() {
-    sed -n 's/^DOMAIN=//p' .env | head -n 1
+    local value
+    value="$(sed -n 's/^DOMAIN=//p' .env | head -n 1)"
+    value="${value%\"}"; value="${value#\"}"
+    value="${value%\'}"; value="${value#\'}"
+    printf '%s\n' "$value"
 }
 
 require_curl() {
@@ -185,6 +191,11 @@ wait_for_site() {
         return 1
     fi
     local -a extra=()
+    if [[ -n "$SITE_CURL_OPTS" ]]; then
+        # Not secret, and a value left in a login shell would quietly turn off
+        # the certificate check, so say so in the job log.
+        echo "Note: SITE_CURL_OPTS is set for the site check: $SITE_CURL_OPTS" >&2
+    fi
     read -r -a extra <<< "$SITE_CURL_OPTS"
     local start=$SECONDS failed path left
     while :; do
@@ -252,6 +263,10 @@ main() {
     require_curl || exit 1
 
     cd "$DEPLOY_DIR"
+    if [[ -z "$(site_domain)" ]]; then
+        echo "DOMAIN is not set in .env, so the site cannot be checked. Nothing was changed." >&2
+        exit 1
+    fi
     local previous
     previous="$(current_tag)"
     echo "Deploying $IMAGE_TAG over ${previous:-nothing}."

@@ -132,7 +132,18 @@ services:
       - $WORK/site/Caddyfile.broken:/etc/caddy/Caddyfile:ro
 EOF
 site_compose() { docker compose -f docker-compose.yml -f "$WORK/site/caddy-local.yml" "$@"; }
+# Stopped however the script ends, so a stop between cases 10 and 11 cannot
+# leave the broken Caddyfile restarting in a loop.
+trap 'docker compose stop caddy >/dev/null 2>&1 || true' EXIT INT TERM
 export SITE_CURL_OPTS="--insecure --connect-to localhost:443:127.0.0.1:$SITE_TEST_PORT"
+
+echo "--- 8b. DOMAIN read the way Compose reads it"
+# Expect [x.example] three times, then []: quotes come off, a missing line is empty.
+mkdir -p "$WORK/domain"
+for line in 'DOMAIN=x.example' 'DOMAIN="x.example"' "DOMAIN='x.example'" 'OTHER=1'; do
+    printf '%s\n' "$line" > "$WORK/domain/.env"
+    ( cd "$WORK/domain" && echo "[$(site_domain)]" )
+done
 
 echo "--- 9. site check on a healthy stack"
 # Expect "backend healthy", then rc=0 and a pass line for /api/health and /.
