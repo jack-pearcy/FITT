@@ -157,7 +157,7 @@ public class MfaService {
 
     // Turns the feature on and hands back the recovery codes. This is the only
     // time they exist in readable form.
-    @Transactional
+    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class})
     public List<String> confirmTotp(Long userId, String code) {
         Instant now = clock.instant();
         TotpCredentialEntity credential = totpRepository.findByUserIdForUpdate(userId)
@@ -165,11 +165,18 @@ public class MfaService {
         if (credential.isConfirmed()) {
             throw new MfaStateException("Two-step sign-in is already on");
         }
-        // Not counted towards a lock: the caller is signed in and the feature is
-        // not on yet, so there is nothing here to guess a way into.
+        // Counted towards the same lock as every other code route: a right code
+        // here ends the owner's other sign-ins and answers with a fresh 30-day
+        // pair, so a stolen access token guessing against a setup left
+        // unfinished must not get unlimited tries.
+        if (credential.isLockedAt(now)) {
+            throw new MfaLockedException(credential.secondsUntilUnlocked(now));
+        }
         if (!totpMatches(credential, normalize(code), now)) {
+            credential.recordFailure(now, MAX_FAILURES, LOCK_FOR, MAX_LOCK);
             throw new InvalidMfaCodeException();
         }
+        credential.recordSuccess();
 
         credential.confirm(now);
         log.info("Two-step sign-in turned on for user {}", userId);
@@ -246,6 +253,13 @@ public class MfaService {
         verifySecondStep(credential, code, now);
         challengeRepository.delete(challenge);
         return userId;
+    }
+
+    // A sign-in that got past the password and waits for its code has to start
+    // again. For a changed password or factor, inside the caller's transaction.
+    @Transactional
+    public void endPendingChallenges(Long userId) {
+        challengeRepository.deleteAllForUser(userId);
     }
 
     // Account deletion. Called inside the transaction that removes the account.
