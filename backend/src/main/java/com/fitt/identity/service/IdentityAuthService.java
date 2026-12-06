@@ -216,7 +216,7 @@ public class IdentityAuthService {
     // password: two-step sign-in turned on or off, or the recovery codes
     // replaced. Each runs in one transaction with the change it follows, so the
     // factor and the sessions change together.
-    @Transactional
+    @Transactional(noRollbackFor = {InvalidMfaCodeException.class, MfaLockedException.class})
     public RecoveryCodesAndTokens confirmTotp(Long userId, String code) {
         List<String> codes = mfaService.confirmTotp(userId, code);
         return new RecoveryCodesAndTokens(codes, endOtherSessions(userId));

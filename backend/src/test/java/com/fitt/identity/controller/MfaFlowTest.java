@@ -464,6 +464,36 @@ class MfaFlowTest {
         mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(true));
     }
 
+    // Confirm now answers with a fresh 30-day pair, so a stolen access token
+    // guessing codes against a setup left unfinished must hit the same lock as
+    // every other code route.
+    @Test
+    void confirmWrongCodes_lockAfterFive() throws Exception {
+        Account account = register();
+        byte[] secret = secretFrom(setup(account, account.password()));
+
+        for (int i = 0; i < 5; i++) {
+            confirm(account, wrongCode(secret)).andExpect(status().isBadRequest());
+        }
+
+        confirm(account, wrongCode(secret)).andExpect(status().isTooManyRequests());
+        confirm(account, nextCode(secret)).andExpect(status().isTooManyRequests());
+        mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(false));
+    }
+
+    @Test
+    void wrongCodeOnRegenerate_isCountedAndEndsNothing() throws Exception {
+        Protected user = protectedAccount();
+        Account account = user.account();
+
+        passwordAndCode(account, "recovery-codes", account.password(), wrongCode(user.secret()))
+                .andExpect(status().isBadRequest());
+
+        assertThat(jdbc.queryForObject("select failed_attempts from user_totp where user_id = ?",
+                Integer.class, account.id())).isEqualTo(1);
+        onboardingStatus(account.id(), account.tokens().accessToken()).andExpect(status().isOk());
+    }
+
     @Test
     void turningItOffBetweenTheTwoSteps_endsTheWaitingChallenge() throws Exception {
         Protected user = protectedAccount();
