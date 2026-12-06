@@ -209,11 +209,12 @@ public final class AppModel {
         isWorking = true
         defer { isWorking = false }
         var deleted = false
-        await load { userId in
+        // A deletion that lands after sign-out must not end the next user's session.
+        let stillCurrent = await load { userId in
             try await self.backend.deleteAccount(AccountDeletion(password: password), userId: userId)
             deleted = true
         }
-        guard deleted else { return false }
+        guard deleted, stillCurrent else { return false }
         // The account is gone on the server, so the session ends here even if
         // the Keychain could not delete it: the next launch is refused anyway.
         endSession()
@@ -243,11 +244,13 @@ public final class AppModel {
         isWorking = true
         defer { isWorking = false }
         var issued: SessionTokens?
-        await load { userId in
+        // A new pair that lands after sign-out belongs to an ended session: storing
+        // it would bring that account back at the next launch.
+        let stillCurrent = await load { userId in
             issued = try await self.backend.changePassword(
                 PasswordChange(currentPassword: current, newPassword: new), userId: userId)
         }
-        guard let issued else { return false }
+        guard stillCurrent, let issued else { return false }
         do {
             try tokenStore.save(issued)
         } catch {

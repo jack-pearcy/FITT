@@ -3369,6 +3369,28 @@ struct AppModelTests {
         #expect(model.errorMessage == nil)
     }
 
+    @Test("a password change that lands after sign-out stores no tokens")
+    func latePasswordChangeAfterSignOut() async {
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        let newToken = makeToken(userId: 10, expiresAt: now.addingTimeInterval(7200))
+        let store = liveStore()
+        let model = await signedIn(server, store: store)
+        server.respond { request in
+            guard request.path.hasSuffix("/account/password") else { return .json(200, onboardingDone) }
+            var answer = StubResponse.json(200, #"{"token":"\#(newToken)","refreshToken":"refresh-2"}"#)
+            // The new pair is held until the user has signed out.
+            answer.before = { await model.signOut() }
+            return answer
+        }
+
+        let changed = await model.changePassword(current: "the-old-test-password", new: "the-new-test-password")
+
+        #expect(!changed)
+        #expect(model.phase == .signedOut)
+        #expect(store.read() == nil)
+    }
+
     @Test("a set answer that lands after sign-out starts no rest and no Live Activity")
     func lateSetAfterSignOut() async throws {
         let server = StubServer()
