@@ -46,6 +46,7 @@ public class RefreshTokenService {
     // How long after a rotation the owner may retry with the retired token.
     // Long enough for a dropped answer and an immediate retry, short for a thief.
     static final Duration REPLAY_GRACE = Duration.ofSeconds(30);
+    private static final Duration GRACE_MINT_OFFSET = Duration.ofNanos(1_000);
 
     private final RefreshTokenRepository repository;
     private final JwtProperties jwtProperties;
@@ -89,7 +90,11 @@ public class RefreshTokenService {
             Optional<RefreshTokenEntity> successor = unusedSuccessor(current, now);
             if (successor.isPresent()) {
                 successor.get().revoke(now);
-                String next = store(current.getOwnerUserId(), current.getFamilyId(), now);
+                // Minted one microsecond (the column's precision) after the successor
+                // was retired, so that successor never matches the rule above: whoever
+                // presents it now is a second client, since the one that lost the
+                // answer never held it.
+                String next = store(current.getOwnerUserId(), current.getFamilyId(), now.plus(GRACE_MINT_OFFSET));
                 log.info("Refresh token retried within the grace window for user {}", current.getOwnerUserId());
                 return new Rotation(current.getOwnerUserId(), next);
             }

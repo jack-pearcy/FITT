@@ -150,7 +150,7 @@ class RefreshTokenServiceTest {
         assertThat(rotation.userId()).isEqualTo(7L);
         assertThat(fresh.getTokenHash()).isEqualTo(RefreshTokenService.hash(rotation.refreshToken()));
         assertThat(fresh.getFamilyId()).isEqualTo("family-1");
-        assertThat(fresh.getCreatedAt()).isEqualTo(NOW);
+        assertThat(fresh.getCreatedAt()).isEqualTo(NOW.plusNanos(1_000));
         assertThat(successor.isRevoked()).isTrue();
         verify(repository, never()).revokeFamily(anyString(), any());
     }
@@ -196,6 +196,27 @@ class RefreshTokenServiceTest {
         when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(fresh));
 
         assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
+
+        verify(repository).revokeFamily("family-1", NOW);
+        verify(repository, times(1)).save(any());
+    }
+
+    @Test
+    void successorPresentedAfterAGraceRetryRevokesFamily() {
+        // A retried within the window retires its successor B and mints C. Whoever
+        // presents B now is a second client on this login: the one that lost the
+        // answer never held B. So B must not open a grace window of its own.
+        Instant rotated = NOW.minusSeconds(10);
+        rotatedAt("presented", rotated);
+        RefreshTokenEntity successor = liveSuccessor(rotated);
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(successor));
+        when(repository.findByTokenHashForUpdate(RefreshTokenService.hash("successor")))
+                .thenReturn(Optional.of(successor));
+        service.rotate("presented");
+        RefreshTokenEntity fresh = savedEntity();
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(fresh));
+
+        assertThatThrownBy(() -> service.rotate("successor")).isInstanceOf(InvalidRefreshTokenException.class);
 
         verify(repository).revokeFamily("family-1", NOW);
         verify(repository, times(1)).save(any());
