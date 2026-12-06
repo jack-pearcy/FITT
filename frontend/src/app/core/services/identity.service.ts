@@ -18,6 +18,11 @@ export interface SaveGoalsRequest {
   timelineWeeks:   number | null;
   calorieGoalMode: 'AUTO' | 'MANUAL';
   calorieGoal:     number | null;
+  // The server clears each of these when the key is missing, so an edit
+  // must send back what it read. Optional only for the first save in
+  // onboarding, where nothing is set yet.
+  maintenanceOverrideKcal?: number | null;
+  adjustmentKcal?:          number | null;
 }
 
 export interface OnboardingStatusResponse {
@@ -36,6 +41,10 @@ export interface GoalsResponse {
   timelineWeeks:   number | null;
   calorieGoalMode: 'AUTO' | 'MANUAL';
   calorieGoal:     number | null;
+  // The user's own maintenance when maintenanceIsUserSet, else the estimate.
+  maintenanceKcal:      number | null;
+  maintenanceIsUserSet: boolean;
+  adjustmentKcal:       number | null;
 }
 
 @Injectable({ providedIn: 'root' })
