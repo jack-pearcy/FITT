@@ -143,7 +143,9 @@ public class RefreshTokenService {
     // owner's: it is the only live token in the family, it was created at the
     // instant this one was retired (so it is this token's own successor), it has
     // never been used (use would have retired it), and the retry comes within
-    // the grace window. Anything else is a replay.
+    // the grace window. Anything else is a replay. A token minted by a grace
+    // retry is 1 microsecond later on purpose, so the successor it retired never
+    // qualifies here.
     private Optional<RefreshTokenEntity> unusedSuccessor(RefreshTokenEntity current, Instant now) {
         Instant retiredAt = current.getRevokedAt();
         if (now.isAfter(retiredAt.plus(REPLAY_GRACE))) {
