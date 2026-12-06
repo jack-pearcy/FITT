@@ -137,8 +137,7 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
             throw new InvalidSessionEditException("planDayIndex", "A plan day needs a plan");
         }
 
-        // entity constructor requires ownerUserId and startedAt
-        WorkoutSessionEntity session = new WorkoutSessionEntity(ownerUserId, request.startedAt());
+        WorkoutSessionEntity session = new WorkoutSessionEntity(ownerUserId, startTime(request.startedAt()));
         session.setNotes(request.notes());
         session.setPlanId(request.planId());
         session.setPlanDayIndex(planDayIndex);
@@ -410,10 +409,8 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     // control. A refusal would repeat on every retry and leave the user with an
     // open session that blocks every new start.
     //
-    // A start is stored as the device sent it, as it was before finish took a
-    // time. When that start is ahead of the server's clock, the finish is stored
-    // before it. The pair is wrong either way, and the finish is the half the
-    // rotation and the trained-today check read.
+    // The start is held to the same upper bound by startTime below, so a finish
+    // stored on the server's clock is never before it.
     private static Instant finishTime(Instant startedAt, Instant fromDevice) {
         Instant now = Instant.now();
         Instant usable = DeviceTimes.orNullWhenOutOfBounds(fromDevice, now);
@@ -421,6 +418,22 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
             return usable;
         }
         return now;
+    }
+
+    // The device's start time when it is inside the bound in DeviceTimes and not
+    // after the server's clock, and the server's clock in every other case. A
+    // session cannot start after the moment the server hears of it, and a start
+    // ahead of the clock would put the finish before it.
+    //
+    // Never refused, for the reason given at finishTime: the phone would send
+    // the same start with the same client id on every retry.
+    private static Instant startTime(Instant fromDevice) {
+        Instant now = Instant.now();
+        Instant usable = DeviceTimes.orNullWhenOutOfBounds(fromDevice, now);
+        if (usable == null || usable.isAfter(now)) {
+            return now;
+        }
+        return usable;
     }
 
     // Every session is read through the owner. Another user's session reads as

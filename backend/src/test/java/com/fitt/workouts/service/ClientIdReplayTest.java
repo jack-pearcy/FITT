@@ -71,6 +71,25 @@ class ClientIdReplayTest {
         assertThat(sessionCount(userId)).isEqualTo(1);
     }
 
+    // A start ahead of the server's clock is stored as the server's clock, never
+    // refused, so the retry the phone sends finds the first session.
+    @Test
+    void createSession_futureStartRepeatedWithSameClientId_returnsFirstSession() {
+        long userId = 7360L;
+        String clientId = UUID.randomUUID().toString();
+        CreateWorkoutSessionRequest ahead =
+                new CreateWorkoutSessionRequest(Instant.parse("2099-01-01T00:00:00Z"), null, null, clientId);
+        Instant before = Instant.now().minusSeconds(1);
+
+        WorkoutSessionResponse first = service.createSession(userId, ahead);
+        WorkoutSessionResponse second = service.createSession(userId, ahead);
+
+        assertThat(second.id()).isEqualTo(first.id());
+        assertThat(second.startedAt()).isEqualTo(first.startedAt());
+        assertThat(first.startedAt()).isBetween(before, Instant.now().plusSeconds(1));
+        assertThat(sessionCount(userId)).isEqualTo(1);
+    }
+
     @Test
     void theSameStart_inAnotherLetterCase_isTheSameStart() {
         long userId = 7302L;
