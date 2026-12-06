@@ -218,6 +218,30 @@ describe('GoalsComponent', () => {
       }));
     });
 
+    it('saveGoals_afterDirectionChange_dropsAdjustmentAndKeepsOverride', () => {
+      mockIdentity.getGoals.mockReturnValue(of({
+        ...initialGoals,
+        goalDirection: 'CUT',
+        maintenanceKcal: 2600,
+        maintenanceIsUserSet: true,
+        adjustmentKcal: -300
+      }));
+      fixture.detectChanges();
+      component.startEdit();
+      component.goalDirection.setValue('BULK');
+
+      component.saveGoals();
+
+      // A cut's -300 must not carry into a bulk: the web shows no
+      // adjustment field, so the server's own percentage for the new
+      // direction takes over.
+      expect(mockIdentity.saveGoals).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
+        goalDirection: 'BULK',
+        maintenanceOverrideKcal: 2600,
+        adjustmentKcal: null
+      }));
+    });
+
     it('saveGoals_afterTimelineEdit_sendsNullOverrideWhenMaintenanceIsEstimated', () => {
       mockIdentity.getGoals.mockReturnValue(of({
         ...initialGoals,
