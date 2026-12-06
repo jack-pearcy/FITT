@@ -481,6 +481,22 @@ class MfaFlowTest {
         mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(false));
     }
 
+    // Misses before a right confirm must not carry over into sign-in, where
+    // one more wrong code would otherwise lock a user who just turned it on.
+    @Test
+    void confirm_rightCodeAfterWrongOnes_clearsTheCount() throws Exception {
+        Account account = register();
+        byte[] secret = secretFrom(setup(account, account.password()));
+        for (int i = 0; i < 4; i++) {
+            confirm(account, wrongCode(secret)).andExpect(status().isBadRequest());
+        }
+
+        confirm(account, nextCode(secret)).andExpect(status().isOk());
+
+        assertThat(jdbc.queryForObject("select failed_attempts from user_totp where user_id = ?",
+                Integer.class, account.id())).isZero();
+    }
+
     @Test
     void wrongCodeOnRegenerate_isCountedAndEndsNothing() throws Exception {
         Protected user = protectedAccount();
