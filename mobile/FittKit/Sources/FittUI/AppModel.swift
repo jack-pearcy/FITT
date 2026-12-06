@@ -186,10 +186,11 @@ public final class AppModel {
             errorMessage = Self.keychainLockedMessage
             return
         }
-        guard endSession(onlyIfForgotten: true) else {
+        if !endSession(onlyIfForgotten: true) {
             errorMessage = "This device could not forget the session. Try signing out again."
-            return
         }
+        // The server ends the login either way: the user asked to leave, and a token
+        // this device could not delete then dies at its next refresh.
         if let refreshToken {
             try? await backend.logout(refreshToken: refreshToken)
         }

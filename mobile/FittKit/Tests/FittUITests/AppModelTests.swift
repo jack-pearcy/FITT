@@ -3559,7 +3559,7 @@ struct AppModelTests {
         #expect(!server.requests.contains { $0.path.hasSuffix("/logout") })
     }
 
-    @Test("a sign-out whose Keychain delete fails stays signed in with a message")
+    @Test("a sign-out whose Keychain delete fails stays signed in with a message and still revokes the login on the server")
     func signOutKeptWhenDeleteFails() async {
         let server = StubServer()
         let onboardingDone = onboardingDone
@@ -3576,8 +3576,12 @@ struct AppModelTests {
         #expect(model.phase == .signedIn(userId: 10))
         #expect(model.onboardingComplete == true)
         #expect(model.errorMessage == "This device could not forget the session. Try signing out again.")
-        // The login stays alive on the server too, so a second try can end both.
-        #expect(!server.requests.contains { $0.path.hasSuffix("/logout") })
+        // The user asked to leave: the server ends the login even though this device
+        // could not forget it, so the leftover token dies at its next refresh.
+        let logout = server.requests.first { $0.path.hasSuffix("/logout") }
+        #expect(logout != nil)
+        #expect(logout.flatMap { try? JSONSerialization.jsonObject(with: $0.body) as? [String: String] }
+            == ["refreshToken": "refresh-1"])
     }
 
     @Test("account deletion signs out even when the Keychain delete fails")
