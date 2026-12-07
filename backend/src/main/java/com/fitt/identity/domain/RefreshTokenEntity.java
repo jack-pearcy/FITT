@@ -67,6 +67,14 @@ public class RefreshTokenEntity {
         return expiresAt;
     }
 
+    public Instant getRevokedAt() {
+        return revokedAt;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+
     public boolean isRevoked() {
         return revokedAt != null;
     }

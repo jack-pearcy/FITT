@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 public interface RefreshTokenRepository extends JpaRepository<RefreshTokenEntity, Long> {
@@ -18,6 +19,12 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshTokenEntity
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select t from RefreshTokenEntity t where t.tokenHash = :tokenHash")
     Optional<RefreshTokenEntity> findByTokenHashForUpdate(@Param("tokenHash") String tokenHash);
+
+    // The live tokens of one login, locked. A family holds one live token at a
+    // time, so a replay of a retired token can find its successor here.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from RefreshTokenEntity t where t.familyId = :familyId and t.revokedAt is null")
+    List<RefreshTokenEntity> findLiveInFamilyForUpdate(@Param("familyId") String familyId);
 
     // Read only, no lock. For checking a token without rotating it.
     Optional<RefreshTokenEntity> findByTokenHash(String tokenHash);

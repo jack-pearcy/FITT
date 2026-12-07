@@ -36,12 +36,14 @@ class RefreshTokenRotationTest {
     void replayingAUsedTokenRevokesTheNewestTokenToo() {
         String first = service.issue(102L);
         String second = service.rotate(first).refreshToken();
+        String third = service.rotate(second).refreshToken();
 
-        // The copy of the first token is presented again.
+        // The copy of the first token is presented again. Its successor was
+        // already used, so this is not the owner's quick retry.
         assertThatThrownBy(() -> service.rotate(first)).isInstanceOf(InvalidRefreshTokenException.class);
 
         // The legitimate holder of the newest token is signed out as well.
-        assertThatThrownBy(() -> service.rotate(second)).isInstanceOf(InvalidRefreshTokenException.class);
+        assertThatThrownBy(() -> service.rotate(third)).isInstanceOf(InvalidRefreshTokenException.class);
     }
 
     @Test
@@ -49,11 +51,48 @@ class RefreshTokenRotationTest {
         String phone = service.issue(103L);
         String laptop = service.issue(103L);
         String phoneNext = service.rotate(phone).refreshToken();
+        String phoneLatest = service.rotate(phoneNext).refreshToken();
 
         assertThatThrownBy(() -> service.rotate(phone)).isInstanceOf(InvalidRefreshTokenException.class);
-        assertThatThrownBy(() -> service.rotate(phoneNext)).isInstanceOf(InvalidRefreshTokenException.class);
+        assertThatThrownBy(() -> service.rotate(phoneLatest)).isInstanceOf(InvalidRefreshTokenException.class);
 
         assertThat(service.rotate(laptop).userId()).isEqualTo(103L);
+    }
+
+    @Test
+    void aQuickRetryOfAJustRotatedTokenKeepsTheLogin() {
+        String first = service.issue(106L);
+        String lost = service.rotate(first).refreshToken();
+
+        // The answer carrying the second token never reached the phone, so it
+        // presents the first token again at once.
+        String retried = service.rotate(first).refreshToken();
+
+        assertThat(retried).isNotEqualTo(lost);
+        assertThat(service.rotate(retried).userId()).isEqualTo(106L);
+    }
+
+    @Test
+    void theSuccessorAQuickRetryRetiredGetsNoRetryOfItsOwn() {
+        String first = service.issue(108L);
+        String lost = service.rotate(first).refreshToken();
+        String retried = service.rotate(first).refreshToken();
+
+        // Whoever presents the retired successor is a second client on this login:
+        // the phone that retried never received it. Checked through the stored
+        // columns, so a coarser timestamp precision would show here.
+        assertThatThrownBy(() -> service.rotate(lost)).isInstanceOf(InvalidRefreshTokenException.class);
+        assertThatThrownBy(() -> service.rotate(retried)).isInstanceOf(InvalidRefreshTokenException.class);
+    }
+
+    @Test
+    void replayAfterLogoutStillFails() {
+        String first = service.issue(107L);
+        String second = service.rotate(first).refreshToken();
+
+        service.revoke(second);
+
+        assertThatThrownBy(() -> service.rotate(first)).isInstanceOf(InvalidRefreshTokenException.class);
     }
 
     @Test
