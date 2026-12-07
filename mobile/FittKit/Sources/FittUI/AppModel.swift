@@ -126,11 +126,27 @@ public final class AppModel {
         self.pause = pause
     }
 
-    /// Restores the session from the Keychain on launch.
+    /// What to say when the Keychain cannot be read, as on a phone that has
+    /// not been unlocked since it started.
+    static let keychainLockedMessage = "Unlock your iPhone to continue."
+
+    /// Restores the session from the Keychain on launch. Also the retry when
+    /// the Keychain could not be read.
     public func start() async {
+        let stored: SessionTokens?
+        do {
+            stored = try tokenStore.read()
+        } catch {
+            // A Keychain that cannot be read says nothing about the session.
+            // It stays stored, with every draft, until the user tries again.
+            phase = .loading
+            errorMessage = Self.keychainLockedMessage
+            return
+        }
+        errorMessage = nil
         // An expired access token is fine while a refresh token is stored:
         // the backend client renews it on the first request.
-        guard let tokens = try? tokenStore.read(),
+        guard let tokens = stored,
               let claims = try? TokenClaims(token: tokens.accessToken),
               tokens.refreshToken != nil || !claims.isExpired(at: now())
         else {
@@ -159,9 +175,22 @@ public final class AppModel {
     /// The user chose to sign out. The device forgets the session first, so the
     /// screen changes at once, then the server is told to end the login. That
     /// call is best effort: offline, the refresh token simply expires unused.
+    /// A Keychain that cannot be read or cannot delete the session leaves the
+    /// user signed in and says so: shown as signed out, the session would come
+    /// back at the next launch.
     public func signOut() async {
-        let refreshToken = (try? tokenStore.read())?.refreshToken
-        endSession()
+        let refreshToken: String?
+        do {
+            refreshToken = try tokenStore.read()?.refreshToken
+        } catch {
+            errorMessage = Self.keychainLockedMessage
+            return
+        }
+        if !endSession(onlyIfForgotten: true) {
+            errorMessage = "This device could not forget the session. Try signing out again."
+        }
+        // The server ends the login either way: the user asked to leave, and a token
+        // this device could not delete then dies at its next refresh.
         if let refreshToken {
             try? await backend.logout(refreshToken: refreshToken)
         }
@@ -181,11 +210,14 @@ public final class AppModel {
         isWorking = true
         defer { isWorking = false }
         var deleted = false
-        await load { userId in
+        // A deletion that lands after sign-out must not end the next user's session.
+        let stillCurrent = await load { userId in
             try await self.backend.deleteAccount(AccountDeletion(password: password), userId: userId)
             deleted = true
         }
-        guard deleted else { return false }
+        guard deleted, stillCurrent else { return false }
+        // The account is gone on the server, so the session ends here even if
+        // the Keychain could not delete it: the next launch is refused anyway.
         endSession()
         notice = "Your account was deleted."
         return true
@@ -213,11 +245,13 @@ public final class AppModel {
         isWorking = true
         defer { isWorking = false }
         var issued: SessionTokens?
-        await load { userId in
+        // A new pair that lands after sign-out belongs to an ended session: storing
+        // it would bring that account back at the next launch.
+        let stillCurrent = await load { userId in
             issued = try await self.backend.changePassword(
                 PasswordChange(currentPassword: current, newPassword: new), userId: userId)
         }
-        guard let issued else { return false }
+        guard stillCurrent, let issued else { return false }
         do {
             try tokenStore.save(issued)
         } catch {
@@ -230,7 +264,6 @@ public final class AppModel {
         return true
     }
 
-    /// Forgets the session on this device and shows the sign-in screen.
     // MARK: Unsaved plan forms
 
     /// The plan form this user left unsaved, if it was kept and has not expired.
@@ -258,8 +291,25 @@ public final class AppModel {
         return "\(userId).plan.\(planId.map(String.init) ?? "new")"
     }
 
-    private func endSession() {
-        try? tokenStore.clear()
+    /// Goes up each time a session ends or a new one begins. A request notes it
+    /// before it waits, so an answer for an earlier session is known as stale.
+    @ObservationIgnored private var sessionEpoch = 0
+
+    /// Forgets the session on this device and shows the sign-in screen.
+    /// Returns false when the Keychain could not delete the stored session.
+    /// With `onlyIfForgotten`, nothing else changes then either, so the user
+    /// stays signed in and can try again.
+    @discardableResult
+    private func endSession(onlyIfForgotten: Bool = false) -> Bool {
+        let forgotten: Bool
+        do {
+            try tokenStore.clear()
+            forgotten = true
+        } catch {
+            forgotten = false
+        }
+        if onlyIfForgotten, !forgotten { return false }
+        sessionEpoch += 1
         drafts?.removeAll()
         pendingActionIds = [:]
         startClientIds = [:]
@@ -279,6 +329,7 @@ public final class AppModel {
         biometrics = nil
         hasNoBiometrics = false
         phase = .signedOut
+        return forgotten
     }
 
     // MARK: Onboarding
@@ -327,10 +378,11 @@ public final class AppModel {
     /// number, so a failure here is shown but does not block it.
     public func loadMaintenanceCalories() async {
         guard case .signedIn(let userId) = phase else { return }
+        let session = sessionEpoch
         do {
             maintenanceCalories = try await backend.maintenanceCalories(userId: userId)
         } catch let error as BackendError {
-            show(error, duringSignIn: false)
+            show(error, duringSignIn: false, session: session)
         } catch {
             errorMessage = "Something went wrong. Try again."
         }
@@ -408,11 +460,19 @@ public final class AppModel {
     // MARK: Workouts
 
     public func loadNextLift() async {
-        await load { userId in self.nextLift = try await self.backend.nextLift(userId: userId) }
+        await load { userId, current in
+            let next = try await self.backend.nextLift(userId: userId)
+            guard current() else { return }
+            self.nextLift = next
+        }
     }
 
     public func loadPlans() async {
-        await load { userId in self.plans = try await self.backend.workoutPlans(userId: userId) }
+        await load { userId, current in
+            let plans = try await self.backend.workoutPlans(userId: userId)
+            guard current() else { return }
+            self.plans = plans
+        }
     }
 
     /// Switches the active plan, then reloads both screens that depend on it:
@@ -474,7 +534,11 @@ public final class AppModel {
     }
 
     public func loadExercises() async {
-        await load { userId in self.exercises = try await self.backend.exercises(userId: userId) }
+        await load { userId, current in
+            let exercises = try await self.backend.exercises(userId: userId)
+            guard current() else { return }
+            self.exercises = exercises
+        }
     }
 
     /// Creates the custom exercise in `draft` and returns it, or nil when it was
@@ -552,7 +616,11 @@ public final class AppModel {
     // MARK: Goals after onboarding
 
     public func loadGoals() async {
-        await load { userId in self.goals = try await self.backend.goals(userId: userId) }
+        await load { userId, current in
+            let goals = try await self.backend.goals(userId: userId)
+            guard current() else { return }
+            self.goals = goals
+        }
     }
 
     /// Saves changed goals, then reads them back: in automatic mode the server
@@ -586,9 +654,10 @@ public final class AppModel {
     public static let weightLogDays = 90
 
     public func loadWeightLog() async {
-        await load { userId in
+        await load { userId, current in
             let entries = try await self.backend.bodyWeights(userId: userId, days: Self.weightLogDays)
             let average = try await self.backend.bodyWeightAverage(userId: userId)
+            guard current() else { return }
             self.weightEntries = entries
             // The server answers zero, not null, when the last seven days are empty.
             self.weightAverage = average == 0 ? nil : average
@@ -649,8 +718,9 @@ public final class AppModel {
     /// route for both, so one request serves the Today tab and the History tab.
     @discardableResult
     public func loadSessions() async -> Bool {
-        await load { userId in
+        await load { userId, current in
             let sessions = try await self.backend.sessions(userId: userId)
+            guard current() else { return }
             self.activeSession = sessions.first { !$0.isFinished }
             self.history = SessionHistory.finished(sessions)
         }
@@ -760,8 +830,10 @@ public final class AppModel {
     // MARK: Progression
 
     public func loadProgressionModel() async {
-        await load { userId in
-            self.progressionModel = try await self.backend.progressionModel(userId: userId)
+        await load { userId, current in
+            let model = try await self.backend.progressionModel(userId: userId)
+            guard current() else { return }
+            self.progressionModel = model
         }
     }
 
@@ -886,7 +958,7 @@ public final class AppModel {
         fieldErrors = [:]
         isWorking = true
         var resumed: WorkoutSession?
-        await load { userId in
+        await load { userId, current in
             let open: WorkoutSession?
             do {
                 open = try await self.backend.openSession(userId: userId)
@@ -895,6 +967,7 @@ public final class AppModel {
                 // error status. Start then works as it did before the route.
                 open = nil
             }
+            guard current() else { return }
             if let open {
                 self.activeSession = open
                 resumed = open
@@ -906,10 +979,12 @@ public final class AppModel {
             } catch BackendError.openSessionExists(let openSessionId) {
                 // Another device started one between the two calls above.
                 let named = try await self.backend.session(openSessionId, userId: userId)
+                guard current() else { return }
                 self.activeSession = named
                 resumed = named
                 return
             }
+            guard current() else { return }
             self.activeSession = session
             if let started = UUID(uuidString: request.clientId) { self.startClientIds[session.id] = started }
             self.pendingActionIds[startKey] = nil
@@ -918,6 +993,7 @@ public final class AppModel {
                 session = try await self.backend.addEntry(
                     exerciseId: item.exercise.id, sessionId: session.id, userId: userId,
                     clientId: self.actionId(entryKey))
+                guard current() else { return }
                 self.pendingActionIds[entryKey] = nil
                 self.activeSession = session
             }
@@ -938,15 +1014,16 @@ public final class AppModel {
     /// or notes saved, in that time came back from the server after the read
     /// may have been made.
     private func settle(_ resumed: WorkoutSession, expectedEntries: Int) async {
+        let epoch = sessionEpoch
         var seen = resumed.exerciseEntries.count
         for delay in [Duration.seconds(1), .seconds(2)] {
             guard seen < expectedEntries else { return }
             let before = activeSession
             await pause(delay)
-            guard case .signedIn(let userId) = phase, activeSession?.id == resumed.id,
+            guard epoch == sessionEpoch, case .signedIn(let userId) = phase, activeSession?.id == resumed.id,
                   let fresh = try? await backend.session(resumed.id, userId: userId)
             else { return }
-            guard case .signedIn(userId) = phase else { return }
+            guard epoch == sessionEpoch else { return }
             // A write still out returns the whole workout when it lands, and
             // that answer is at least as new as this read.
             guard activeSession == before else { continue }
@@ -962,11 +1039,13 @@ public final class AppModel {
         guard let session = activeSession, !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
-        await load { userId in
+        await load { userId, current in
             let entryKey = "entry:\(session.id):\(exercise.id)"
-            self.activeSession = try await self.backend.addEntry(
+            let updated = try await self.backend.addEntry(
                 exerciseId: exercise.id, sessionId: session.id, userId: userId,
                 clientId: self.actionId(entryKey))
+            guard current() else { return }
+            self.activeSession = updated
             self.pendingActionIds[entryKey] = nil
         }
     }
@@ -977,8 +1056,10 @@ public final class AppModel {
         guard let session = activeSession, !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
-        await load { userId in
-            self.activeSession = try await self.backend.removeEntry(entryId, sessionId: session.id, userId: userId)
+        await load { userId, current in
+            let updated = try await self.backend.removeEntry(entryId, sessionId: session.id, userId: userId)
+            guard current() else { return }
+            self.activeSession = updated
         }
     }
 
@@ -1001,11 +1082,17 @@ public final class AppModel {
         // The same set tapped again after a failure is the same write.
         let setKey = "set:\(session.id):\(entryId):\(set.reps):\(set.weight.map { "\($0)" } ?? "-"):\(set.rpe.map { "\($0)" } ?? "-")"
         let stamped = set.stamped(clientId: actionId(setKey), performedAt: tappedAt)
-        await load { userId in
-            self.activeSession = try await self.backend.logSet(stamped, entryId: entryId, sessionId: session.id, userId: userId)
+        let epoch = sessionEpoch
+        await load { userId, current in
+            let updated = try await self.backend.logSet(stamped, entryId: entryId, sessionId: session.id, userId: userId)
+            // Saved only for the session still on this device, so a set that
+            // lands after sign-out starts no rest and no Live Activity.
+            guard current() else { return }
+            self.activeSession = updated
             self.pendingActionIds[setKey] = nil
             saved = true
         }
+        guard epoch == sessionEpoch else { return false }
         // A 400 from the server names the same fields; file them under this entry too.
         fieldErrors = Self.keyed(fieldErrors, entryId: entryId)
         // Each saved set starts a fresh rest, which replaces the one running.
@@ -1063,8 +1150,10 @@ public final class AppModel {
 
     public func deleteSet(_ setId: Int64, entryId: Int64) async {
         guard let session = activeSession else { return }
-        await load { userId in
-            self.activeSession = try await self.backend.deleteSet(setId, entryId: entryId, sessionId: session.id, userId: userId)
+        await load { userId, current in
+            let updated = try await self.backend.deleteSet(setId, entryId: entryId, sessionId: session.id, userId: userId)
+            guard current() else { return }
+            self.activeSession = updated
         }
     }
 
@@ -1082,8 +1171,9 @@ public final class AppModel {
         }
         guard notes.notes != session.notes else { return true }
         var saved = false
-        await load { userId in
+        await load { userId, current in
             let updated = try await self.backend.updateNotes(notes, sessionId: session.id, userId: userId)
+            guard current() else { return }
             // The user may have discarded the workout while the request was out.
             if self.activeSession?.id == updated.id {
                 self.activeSession = updated
@@ -1132,25 +1222,37 @@ public final class AppModel {
     }
 
     /// Runs one read or write for the signed-in user and shows what went wrong,
-    /// if anything. True when the work ran to its end.
+    /// if anything. True when the work ran to its end in the session it began in.
+    /// `current` turns false once that session ends, by sign-out or by another
+    /// sign in, so work checks it after each wait before it changes anything:
+    /// an answer for the old account never lands in the new one.
     @discardableResult
-    private func load(_ work: (Int64) async throws -> Void) async -> Bool {
+    private func load(_ work: (_ userId: Int64, _ current: @escaping @MainActor @Sendable () -> Bool) async throws -> Void) async -> Bool {
         guard case .signedIn(let userId) = phase else { return false }
+        let session = sessionEpoch
+        let current: @MainActor @Sendable () -> Bool = { self.sessionEpoch == session }
         errorMessage = nil
         isOffline = false
         do {
-            try await work(userId)
-            return true
+            try await work(userId, current)
+            return current()
         } catch let error as BackendError {
             // A request that was cancelled because its screen went away fails
             // like a lost connection. The connection is fine and nobody is
             // waiting for the answer, so nothing is shown.
             if case .transport = error, Task.isCancelled { return false }
-            show(error, duringSignIn: false)
+            show(error, duringSignIn: false, session: session)
         } catch {
-            errorMessage = "Something went wrong. Try again."
+            // A failure for a session that has ended is nobody's to read.
+            if current() { errorMessage = "Something went wrong. Try again." }
         }
         return false
+    }
+
+    /// `load` for work that checks the phase itself, or changes nothing after it waits.
+    @discardableResult
+    private func load(_ work: (Int64) async throws -> Void) async -> Bool {
+        await load { userId, _ in try await work(userId) }
     }
 
     public func clearErrors() {
@@ -1167,10 +1269,11 @@ public final class AppModel {
             let tokens = try await request()
             let claims = try TokenClaims(token: tokens.accessToken)
             try tokenStore.save(tokens)
+            sessionEpoch += 1
             phase = .signedIn(userId: claims.userId)
             await loadOnboardingStatus(userId: claims.userId)
         } catch let error as BackendError {
-            show(error, duringSignIn: true)
+            show(error, duringSignIn: true, session: sessionEpoch)
         } catch is KeychainError {
             // The server accepted the credentials but the token could not be stored,
             // so there is no session to continue with.
@@ -1183,12 +1286,13 @@ public final class AppModel {
     /// Runs one onboarding write, then reads the status back so the server
     /// decides which step comes next.
     private func save(userId: Int64, _ write: () async throws -> Void) async {
+        let session = sessionEpoch
         isWorking = true
         defer { isWorking = false }
         do {
             try await write()
         } catch let error as BackendError {
-            show(error, duringSignIn: false)
+            show(error, duringSignIn: false, session: session)
             return
         } catch {
             errorMessage = "Something went wrong. Try again."
@@ -1198,6 +1302,7 @@ public final class AppModel {
     }
 
     private func loadOnboardingStatus(userId: Int64) async {
+        let session = sessionEpoch
         do {
             let status = try await backend.onboardingStatus(userId: userId)
             onboarding = status
@@ -1205,18 +1310,25 @@ public final class AppModel {
                 units = saved
             }
         } catch let error as BackendError {
-            show(error, duringSignIn: false)
+            show(error, duringSignIn: false, session: session)
         } catch {
             errorMessage = "Something went wrong. Try again."
         }
     }
 
-    private func show(_ error: BackendError, duringSignIn: Bool) {
+    /// `session` is the session epoch the failed request started in.
+    private func show(_ error: BackendError, duringSignIn: Bool, session: Int) {
+        // What failed for a session that has ended says nothing about this one.
+        guard duringSignIn || session == sessionEpoch else { return }
         switch error {
         case .unauthorized:
             if duringSignIn {
                 errorMessage = "Email or password is incorrect."
             } else {
+                // A refusal for an earlier session, one the user signed out of
+                // or replaced with a new sign in, says nothing about this one. It
+                // must not clear what is stored now or tell them a session ended.
+                guard session == sessionEpoch else { return }
                 // The token was rejected and could not be renewed. The session is
                 // over; send the user to sign in.
                 endSession()

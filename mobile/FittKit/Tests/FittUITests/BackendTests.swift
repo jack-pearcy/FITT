@@ -313,6 +313,80 @@ struct BackendTests {
         #expect(server.requests.map(\.path) == ["/api/users/10/identity/onboarding/status", "/api/identity/auth/refresh"])
     }
 
+    @Test("a refresh answered after sign out stores nothing")
+    func refreshAnsweredAfterSignOutStoresNothing() async {
+        let server = StubServer()
+        let now = now
+        let expired = makeToken(userId: 10, expiresAt: now.addingTimeInterval(-60))
+        let fresh = makeToken(userId: 10, expiresAt: now.addingTimeInterval(3600))
+        let renewed = pair(fresh, "refresh-2")
+        let statusBody = statusBody
+        let store = InMemoryTokenStore(token: expired, refreshToken: "refresh-1")
+        server.respond { request in
+            guard request.path.hasSuffix("/refresh") else { return .json(200, statusBody) }
+            // The user signs out while the answer is on its way.
+            store.clear()
+            return .json(200, renewed)
+        }
+
+        await #expect(throws: BackendError.unauthorized) {
+            try await server.backend(tokenStore: store, now: { now }).onboardingStatus(userId: 10)
+        }
+        #expect(store.read() == nil)
+        #expect(server.requests.map(\.path) == ["/api/identity/auth/refresh"])
+    }
+
+    @Test("a refresh answered after another account signed in keeps that account")
+    func refreshAnsweredAfterAnotherSignInKeepsThatAccount() async throws {
+        let server = StubServer()
+        let now = now
+        let expired = makeToken(userId: 10, expiresAt: now.addingTimeInterval(-60))
+        let fresh = makeToken(userId: 10, expiresAt: now.addingTimeInterval(3600))
+        let renewed = pair(fresh, "refresh-2")
+        let other = SessionTokens(
+            accessToken: makeToken(userId: 11, expiresAt: now.addingTimeInterval(3600)), refreshToken: "refresh-other")
+        let statusBody = statusBody
+        let store = InMemoryTokenStore(token: expired, refreshToken: "refresh-1")
+        server.respond { request in
+            guard request.path.hasSuffix("/refresh") else { return .json(200, statusBody) }
+            // Another account signs in while the answer is on its way.
+            store.save(other)
+            return .json(200, renewed)
+        }
+
+        _ = try await server.backend(tokenStore: store, now: { now }).onboardingStatus(userId: 10)
+
+        #expect(store.read() == other)
+        #expect(server.requests.last?.headers["Authorization"] == "Bearer \(other.accessToken)")
+    }
+
+    @Test("a refused refresh does not erase a pair saved while it was on its way")
+    func refusedRefreshKeepsNewerPair() async throws {
+        let server = StubServer()
+        let newer = SessionTokens(accessToken: "access-new", refreshToken: "refresh-new")
+        let statusBody = statusBody
+        let store = InMemoryTokenStore(token: "access-1", refreshToken: "refresh-1")
+        server.respond { request in
+            if request.path.hasSuffix("/refresh") {
+                // A password change stores its new pair while the old refresh token is out.
+                store.save(newer)
+                return .json(401, #"{"status":401,"title":"Invalid Refresh Token"}"#)
+            }
+            return request.headers["Authorization"] == "Bearer access-new" ? .json(200, statusBody) : .json(401, #"{"status":401}"#)
+        }
+
+        let status = try await server.backend(tokenStore: store).onboardingStatus(userId: 10)
+
+        #expect(status.onboardingComplete)
+        #expect(store.read() == newer)
+        #expect(server.requests.map(\.path) == [
+            "/api/users/10/identity/onboarding/status",
+            "/api/identity/auth/refresh",
+            "/api/users/10/identity/onboarding/status",
+        ])
+        #expect(server.requests.last?.headers["Authorization"] == "Bearer access-new")
+    }
+
     @Test("a refresh that cannot reach the server keeps the tokens for a later try")
     func offlineRefreshKeepsTokens() async {
         let server = StubServer()
@@ -325,6 +399,42 @@ struct BackendTests {
             try await server.backend(tokenStore: store, now: { now }).onboardingStatus(userId: 10)
         }
         #expect(store.read() == SessionTokens(accessToken: expired, refreshToken: "refresh-1"))
+    }
+
+    @Test("a Keychain that cannot be read throws its error and sends nothing")
+    func lockedKeychainSendsNothing() async {
+        let server = StubServer()
+        let statusBody = statusBody
+        server.respond { request in
+            request.headers["Authorization"] == nil ? .json(401, #"{"status":401}"#) : .json(200, statusBody)
+        }
+        let store = LockedStore(token: "access-1", refreshToken: "refresh-1")
+
+        await #expect(throws: LockedStore.lockedError) {
+            try await server.backend(tokenStore: store).onboardingStatus(userId: 10)
+        }
+        #expect(server.requests.isEmpty)
+        #expect(store.clears == 0)
+    }
+
+    @Test("a Keychain read failure during a refresh does not clear the store")
+    func lockedKeychainDuringRefreshKeepsStore() async {
+        let server = StubServer()
+        let store = LockedStore(token: "access-1", refreshToken: "refresh-1", locked: false)
+        let renewed = pair("access-2", "refresh-2")
+        server.respond { request in
+            if request.path.hasSuffix("/refresh") { return .json(200, renewed) }
+            // The phone locks while the request is out, and the server rejects the token.
+            store.lockDevice()
+            return .json(401, #"{"status":401}"#)
+        }
+
+        await #expect(throws: LockedStore.lockedError) {
+            try await server.backend(tokenStore: store).onboardingStatus(userId: 10)
+        }
+        #expect(server.requests.map(\.path) == ["/api/users/10/identity/onboarding/status"])
+        #expect(store.clears == 0)
+        #expect(store.stored == SessionTokens(accessToken: "access-1", refreshToken: "refresh-1"))
     }
 
     @Test("requests that find the token expired together share one refresh")

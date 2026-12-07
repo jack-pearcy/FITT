@@ -15,9 +15,12 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 // Issues, rotates, and revokes refresh tokens.
@@ -27,6 +30,10 @@ import java.util.UUID;
 // in the same family. A retired token presented again means the token was copied,
 // and the server cannot tell the thief from the owner, so the whole family is
 // revoked and the next refresh from either of them fails.
+//
+// One exception: an answer lost on a weak connection makes the phone present the
+// token it still holds. Within REPLAY_GRACE of its rotation, and only while its
+// successor is unused, that retry gets a fresh token instead of a sign-out.
 @Service
 public class RefreshTokenService {
 
@@ -35,6 +42,11 @@ public class RefreshTokenService {
     // 256 bits. Unguessable, which is why a plain SHA-256 is enough for storage
     // and no slow password hash is needed.
     private static final int TOKEN_BYTES = 32;
+
+    // How long after a rotation the owner may retry with the retired token.
+    // Long enough for a dropped answer and an immediate retry, short for a thief.
+    static final Duration REPLAY_GRACE = Duration.ofSeconds(30);
+    private static final Duration GRACE_MINT_OFFSET = Duration.ofNanos(1_000);
 
     private final RefreshTokenRepository repository;
     private final JwtProperties jwtProperties;
@@ -75,6 +87,17 @@ public class RefreshTokenService {
                 .orElseThrow(InvalidRefreshTokenException::new);
 
         if (current.isRevoked()) {
+            Optional<RefreshTokenEntity> successor = unusedSuccessor(current, now);
+            if (successor.isPresent()) {
+                successor.get().revoke(now);
+                // Minted one microsecond (the column's precision) after the successor
+                // was retired, so that successor never matches the rule above: whoever
+                // presents it now is a second client, since the one that lost the
+                // answer never held it.
+                String next = store(current.getOwnerUserId(), current.getFamilyId(), now.plus(GRACE_MINT_OFFSET));
+                log.info("Refresh token retried within the grace window for user {}", current.getOwnerUserId());
+                return new Rotation(current.getOwnerUserId(), next);
+            }
             int revoked = repository.revokeFamily(current.getFamilyId(), now);
             log.warn("Refresh token replay for user {}, revoked {} live token(s) in the family",
                     current.getOwnerUserId(), revoked);
@@ -114,6 +137,25 @@ public class RefreshTokenService {
     @Transactional
     public void endAllLogins(Long userId) {
         repository.deleteAllForUser(userId);
+    }
+
+    // The live token that replaced this retired one, when the retry is the
+    // owner's: it is the only live token in the family, it was created at the
+    // instant this one was retired (so it is this token's own successor), it has
+    // never been used (use would have retired it), and the retry comes within
+    // the grace window. Anything else is a replay. A token minted by a grace
+    // retry is 1 microsecond later on purpose, so the successor it retired never
+    // qualifies here.
+    private Optional<RefreshTokenEntity> unusedSuccessor(RefreshTokenEntity current, Instant now) {
+        Instant retiredAt = current.getRevokedAt();
+        if (now.isAfter(retiredAt.plus(REPLAY_GRACE))) {
+            return Optional.empty();
+        }
+        List<RefreshTokenEntity> live = repository.findLiveInFamilyForUpdate(current.getFamilyId());
+        if (live.size() != 1 || !live.getFirst().getCreatedAt().equals(retiredAt)) {
+            return Optional.empty();
+        }
+        return Optional.of(live.getFirst());
     }
 
     private String store(Long userId, String familyId, Instant now) {

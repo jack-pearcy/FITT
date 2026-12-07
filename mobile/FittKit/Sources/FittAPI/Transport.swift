@@ -91,7 +91,9 @@ actor TokenRefresher {
             return try await inFlight.value
         }
         // A caller that queued behind a finished refresh finds the new pair already stored.
-        if let current = try? tokenStore.read(), current.accessToken != staleAccessToken {
+        // A store that cannot be read throws its own error here and below, never
+        // unauthorized, so a locked phone does not read as a signed-out user.
+        if let current = try tokenStore.read(), current.accessToken != staleAccessToken {
             return current
         }
         let task = Task { try await exchange() }
@@ -101,7 +103,7 @@ actor TokenRefresher {
     }
 
     private func exchange() async throws -> SessionTokens {
-        guard let refreshToken = (try? tokenStore.read())?.refreshToken else {
+        guard let refreshToken = try tokenStore.read()?.refreshToken else {
             throw BackendError.unauthorized
         }
         let body = try JSONEncoder().encode(RefreshRequest(refreshToken: refreshToken))
@@ -110,8 +112,14 @@ actor TokenRefresher {
             data = try await transport.send("POST", "/api/identity/auth/refresh", body: body, accessToken: nil)
         } catch BackendError.unauthorized {
             // The server will never accept this token again. Keeping it would only
-            // make every later request repeat the same failed exchange.
-            try? tokenStore.clear()
+            // make every later request repeat the same failed exchange. Only this
+            // token is forgotten: a pair stored while the request was out, by a
+            // password change or a new sign in, is valid and stays.
+            let cleared = (try? tokenStore.clear(ifRefreshTokenIs: refreshToken)) ?? false
+            if !cleared, let newer = try tokenStore.read(), newer.refreshToken != refreshToken {
+                // The waiting request goes out again with the newer pair.
+                return newer
+            }
             throw BackendError.unauthorized
         }
         guard let response = try? JSONDecoder().decode(TokenResponse.self, from: data) else {
@@ -119,7 +127,17 @@ actor TokenRefresher {
         }
         let tokens = SessionTokens(response)
         // Stored before anyone uses it: the old refresh token is already dead.
-        try tokenStore.save(tokens)
-        return tokens
+        // Stored only over the session this exchange started from, so an answer
+        // that lands after a sign out or a new sign in does not bring the old
+        // session back.
+        if try tokenStore.replace(refreshToken: refreshToken, with: tokens) {
+            return tokens
+        }
+        // A newer session won: use it. An empty store means the user signed out
+        // while the answer was on its way, and the server has ended this login.
+        guard let current = try tokenStore.read() else {
+            throw BackendError.unauthorized
+        }
+        return current
     }
 }

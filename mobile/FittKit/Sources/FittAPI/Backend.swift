@@ -388,7 +388,8 @@ public struct Backend: Sendable {
         }
     }
 
-    /// Sends one request and returns the body of a 2xx response. Anything else throws a `BackendError`.
+    /// Sends one request and returns the body of a 2xx response. Anything else throws a `BackendError`,
+    /// except a token store that cannot be read, which throws its own error and sends nothing.
     ///
     /// For an authenticated route this also keeps the session alive: an access
     /// token that has expired is renewed first, and one the server rejects is
@@ -408,7 +409,10 @@ public struct Backend: Sendable {
             return try await transport.send(method, path, query: query, body: bodyData, accessToken: nil)
         }
 
-        var tokens = try? tokenStore.read()
+        // A Keychain that cannot be read (a locked phone) throws its own error.
+        // Sent without a token, the request would come back 401 and end the
+        // session. Only an empty store goes on without one.
+        var tokens = try tokenStore.read()
         if let current = tokens, current.refreshToken != nil, isExpired(current.accessToken) {
             tokens = try await refresher.refresh(replacing: current.accessToken)
         }

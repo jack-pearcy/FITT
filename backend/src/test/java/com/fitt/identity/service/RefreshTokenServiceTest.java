@@ -14,13 +14,16 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -120,6 +123,123 @@ class RefreshTokenServiceTest {
 
         verify(repository).revokeFamily("family-1", NOW);
         verify(repository, never()).save(any());
+    }
+
+    // A token rotated a moment ago, whose successor was saved at the same instant.
+    private RefreshTokenEntity rotatedAt(String token, Instant revokedAt) {
+        RefreshTokenEntity entity = stored(token, "family-1", NOW.plusSeconds(60));
+        entity.revoke(revokedAt);
+        return entity;
+    }
+
+    private RefreshTokenEntity liveSuccessor(Instant createdAt) {
+        return new RefreshTokenEntity(7L, RefreshTokenService.hash("successor"), "family-1",
+                createdAt, createdAt.plusSeconds(TTL_SECONDS));
+    }
+
+    @Test
+    void replayInsideWindowReturnsLiveTokenAndKeepsFamily() {
+        Instant rotated = NOW.minusSeconds(10);
+        rotatedAt("presented", rotated);
+        RefreshTokenEntity successor = liveSuccessor(rotated);
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(successor));
+
+        RefreshTokenService.Rotation rotation = service.rotate("presented");
+
+        RefreshTokenEntity fresh = savedEntity();
+        assertThat(rotation.userId()).isEqualTo(7L);
+        assertThat(fresh.getTokenHash()).isEqualTo(RefreshTokenService.hash(rotation.refreshToken()));
+        assertThat(fresh.getFamilyId()).isEqualTo("family-1");
+        assertThat(fresh.getCreatedAt()).isEqualTo(NOW.plusNanos(1_000));
+        assertThat(successor.isRevoked()).isTrue();
+        verify(repository, never()).revokeFamily(anyString(), any());
+    }
+
+    @Test
+    void replayAfterWindowRevokesFamily() {
+        Instant rotated = NOW.minusSeconds(31);
+        rotatedAt("presented", rotated);
+        RefreshTokenEntity successor = liveSuccessor(rotated);
+        lenient().when(repository.findLiveInFamilyForUpdate("family-1"))
+                .thenReturn(List.of(successor));
+
+        assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
+
+        verify(repository).revokeFamily("family-1", NOW);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void replayAfterSuccessorWasUsedRevokesFamily() {
+        Instant rotated = NOW.minusSeconds(10);
+        rotatedAt("presented", rotated);
+        // The successor was rotated in its turn, so the live token is its child.
+        RefreshTokenEntity grandchild = liveSuccessor(NOW.minusSeconds(5));
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(grandchild));
+
+        assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
+
+        verify(repository).revokeFamily("family-1", NOW);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void secondGraceReplayRevokesFamily() {
+        Instant rotated = NOW.minusSeconds(10);
+        rotatedAt("presented", rotated);
+        RefreshTokenEntity successor = liveSuccessor(rotated);
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(successor));
+        service.rotate("presented");
+        RefreshTokenEntity fresh = savedEntity();
+
+        // The live token is now the one the first retry minted, not the successor.
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(fresh));
+
+        assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
+
+        verify(repository).revokeFamily("family-1", NOW);
+        verify(repository, times(1)).save(any());
+    }
+
+    @Test
+    void successorPresentedAfterAGraceRetryRevokesFamily() {
+        // A retried within the window retires its successor B and mints C. Whoever
+        // presents B now is a second client on this login: the one that lost the
+        // answer never held B. So B must not open a grace window of its own.
+        Instant rotated = NOW.minusSeconds(10);
+        rotatedAt("presented", rotated);
+        RefreshTokenEntity successor = liveSuccessor(rotated);
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(successor));
+        when(repository.findByTokenHashForUpdate(RefreshTokenService.hash("successor")))
+                .thenReturn(Optional.of(successor));
+        service.rotate("presented");
+        RefreshTokenEntity fresh = savedEntity();
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of(fresh));
+
+        assertThatThrownBy(() -> service.rotate("successor")).isInstanceOf(InvalidRefreshTokenException.class);
+
+        verify(repository).revokeFamily("family-1", NOW);
+        verify(repository, times(1)).save(any());
+    }
+
+    @Test
+    void replayAfterLogoutStillFails() {
+        // Logout revokes the whole family, so no live token is left.
+        rotatedAt("presented", NOW.minusSeconds(5));
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of());
+
+        assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
+
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void rotate_retiresTheTokenAtTheSameInstantItsSuccessorIsCreated() {
+        RefreshTokenEntity current = stored("presented", "family-1", NOW.plusSeconds(60));
+
+        service.rotate("presented");
+
+        assertThat(current.getRevokedAt()).isEqualTo(savedEntity().getCreatedAt()).isEqualTo(NOW);
     }
 
     @Test

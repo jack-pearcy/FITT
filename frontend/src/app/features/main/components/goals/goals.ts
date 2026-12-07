@@ -114,12 +114,25 @@ export class GoalsComponent implements OnInit {
     this.saving.set(true);
     this.error.set('');
 
+    // The web form has no fields for maintenance or adjustment, and the
+    // server clears both when the keys are missing. Send back what was
+    // read so a web save keeps the values set on the iPhone: the override
+    // only when it is the user's own number (not the estimate), and the
+    // adjustment only in AUTO, where the server uses it, and only while the
+    // direction is unchanged: the server adds it as is, so a cut's -300
+    // carried into a bulk would set a goal below maintenance that the web
+    // gives no way to see or fix.
+    const read = this.goals();
+    const isManual = this.calorieGoalMode.value === 'MANUAL';
+    const directionChanged = read?.goalDirection !== this.goalDirection.value;
     const request: SaveGoalsRequest = {
       goalDirection: this.goalDirection.value as SaveGoalsRequest['goalDirection'],
       targetWeightKg: this.targetWeightKg.value,
       timelineWeeks: this.timelineWeeks.value,
       calorieGoalMode: this.calorieGoalMode.value as SaveGoalsRequest['calorieGoalMode'],
-      calorieGoal: this.calorieGoalMode.value === 'MANUAL' ? this.calorieGoal.value : null
+      calorieGoal: isManual ? this.calorieGoal.value : null,
+      maintenanceOverrideKcal: read?.maintenanceIsUserSet ? read.maintenanceKcal : null,
+      adjustmentKcal: isManual || directionChanged ? null : (read?.adjustmentKcal ?? null)
     };
 
     this.identity.saveGoals(userId, request).subscribe({
