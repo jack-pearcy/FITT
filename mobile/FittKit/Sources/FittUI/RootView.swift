@@ -38,8 +38,14 @@ public struct RootView: View {
         Group {
             switch model.phase {
             case .loading:
-                ProgressView()
-                    .transition(.opacity)
+                // A Keychain that could not be read at launch leaves a message
+                // here, with Try Again to read it once the phone is unlocked.
+                OnboardingUnknownView(
+                    content: OnboardingUnknownContent.state(
+                        errorMessage: model.errorMessage, retryOffered: false, heldProblem: nil),
+                    retry: { await model.start() }
+                )
+                .transition(.opacity)
             case .signedOut:
                 SignInView()
                     .transition(.opacity)
