@@ -30,6 +30,7 @@ public class CoachService {
     private final GoalService goalService;
     private final CoachModel model;
     private final CoachRateLimiter rateLimiter;
+    private final CoachSpendCap spendCap;
     private final CoachProperties properties;
     private final Clock clock = Clock.systemUTC();
 
@@ -38,11 +39,13 @@ public class CoachService {
             GoalService goalService,
             CoachModel model,
             CoachRateLimiter rateLimiter,
+            CoachSpendCap spendCap,
             CoachProperties properties) {
         this.sessionService = sessionService;
         this.goalService = goalService;
         this.model = model;
         this.rateLimiter = rateLimiter;
+        this.spendCap = spendCap;
         this.properties = properties;
     }
 
@@ -58,6 +61,14 @@ public class CoachService {
                 .toList();
         if (recent.isEmpty()) {
             throw new IllegalArgumentException("Finish at least one workout before asking the coach");
+        }
+
+        // The server-wide budget before the user's own count, so a day the budget
+        // refuses does not use up one of the user's reviews.
+        long budgetRetryAfterSeconds = spendCap.secondsUntilAllowed();
+        if (budgetRetryAfterSeconds > 0) {
+            throw new CoachLimitException(budgetRetryAfterSeconds,
+                    "The coach has answered all it can for today. Try again tomorrow");
         }
 
         // Checked last, so a request that could never reach the model does not use

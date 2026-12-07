@@ -1,6 +1,7 @@
 package com.fitt.coach.controller;
 
 import com.fitt.coach.service.CoachModel;
+import com.fitt.coach.service.CoachSpendCap;
 import com.fitt.coach.service.exception.CoachFailedException;
 import com.fitt.identity.repository.UserRepository;
 import com.fitt.identity.service.AuthTokens;
@@ -62,6 +63,11 @@ class CoachReviewTest {
 
     @MockitoBean
     private CoachModel coachModel;
+
+    // Replaced so one test can use up the day's budget without touching the
+    // others: a mock answers 0, which lets every review through.
+    @MockitoBean
+    private CoachSpendCap spendCap;
 
     private record Account(long id, String email, AuthTokens tokens) {
     }
@@ -141,6 +147,27 @@ class CoachReviewTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"));
         verify(coachModel, times(5)).review(anyString(), anyString());
+    }
+
+    // The server-wide budget is checked before the user's own count, so a day
+    // the budget refuses leaves the user's five reviews untouched.
+    @Test
+    void review_pastTheServerBudget_returns429AndKeepsTheUsersAllowance() throws Exception {
+        Account account = register();
+        finishSession(account, null);
+        when(coachModel.isAvailable()).thenReturn(true);
+        when(coachModel.review(anyString(), anyString())).thenReturn("ok");
+        when(spendCap.secondsUntilAllowed()).thenReturn(3600L);
+
+        review(account, account.id())
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "3600"));
+        verify(coachModel, never()).review(anyString(), anyString());
+
+        when(spendCap.secondsUntilAllowed()).thenReturn(0L);
+        for (int i = 0; i < 5; i++) {
+            review(account, account.id()).andExpect(status().isOk());
+        }
     }
 
     @Test

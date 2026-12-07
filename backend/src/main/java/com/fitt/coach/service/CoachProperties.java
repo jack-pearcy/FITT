@@ -25,6 +25,15 @@ public class CoachProperties {
     // How many of the most recent finished sessions are sent.
     private int sessionsToReview = 8;
 
+    // Tokens all users together may spend on reviews in one UTC day: input,
+    // cache write, cache read and output added up. Checked before every call,
+    // so the server's bill has a ceiling whatever the number of accounts.
+    private long dailyTokenBudget = 500_000;
+
+    // Where requests go. Blank means Anthropic's own address; tests point it at
+    // a local fake server.
+    private String baseUrl = "";
+
     public String getApiKey() { return apiKey; }
     public void setApiKey(String apiKey) { this.apiKey = apiKey; }
     public String getModel() { return model; }
@@ -37,4 +46,8 @@ public class CoachProperties {
     public void setDailyLimit(int dailyLimit) { this.dailyLimit = dailyLimit; }
     public int getSessionsToReview() { return sessionsToReview; }
     public void setSessionsToReview(int sessionsToReview) { this.sessionsToReview = sessionsToReview; }
+    public long getDailyTokenBudget() { return dailyTokenBudget; }
+    public void setDailyTokenBudget(long dailyTokenBudget) { this.dailyTokenBudget = dailyTokenBudget; }
+    public String getBaseUrl() { return baseUrl; }
+    public void setBaseUrl(String baseUrl) { this.baseUrl = baseUrl; }
 }
