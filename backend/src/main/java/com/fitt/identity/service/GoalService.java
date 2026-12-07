@@ -1,6 +1,7 @@
 package com.fitt.identity.service;
 
 import com.fitt.identity.domain.CalorieGoalMode;
+import com.fitt.identity.domain.GoalDirection;
 import com.fitt.identity.domain.RateWarning;
 import com.fitt.identity.domain.UserBiometricsEntity;
 import com.fitt.identity.domain.UserGoalEntity;
@@ -140,6 +141,41 @@ public class GoalService {
         );
     }
 
+    // Body details changed. An AUTO goal built on the estimate is worked out
+    // again from them, so the stored goal and the maintenance getGoals reports
+    // come from the same inputs. The user did not type this number, so it is
+    // held inside the bounds instead of refused. A MANUAL goal and a goal on
+    // the user's own maintenance do not depend on body details and stay as
+    // they are.
+    @Transactional
+    public void recalculateAuto(Long userId) {
+        Optional<UserGoalEntity> found = goalRepository.findByOwnerUserId(userId);
+        if (found.isEmpty()) {
+            return;
+        }
+        UserGoalEntity goal = found.get();
+        if (goal.getCalorieGoalMode() != CalorieGoalMode.AUTO
+                || goal.getMaintenanceOverrideKcal() != null) {
+            return;
+        }
+        Optional<UserBiometricsEntity> biometrics = biometricsRepository.findByOwnerUserId(userId);
+        if (biometrics.isEmpty()) {
+            return;
+        }
+        int computed = autoGoal(
+                estimateMaintenance(biometrics.get()),
+                goal.getDailyAdjustmentKcal(),
+                goal.getGoalDirection());
+        int clamped = Math.clamp(computed, MIN_CALORIE_GOAL, MAX_CALORIE_GOAL);
+        goal.update(
+                goal.getGoalDirection(),
+                goal.getTargetWeightKg(),
+                goal.getTimelineWeeks(),
+                goal.getCalorieGoalMode(),
+                clamped
+        );
+    }
+
     // Onboarding asks this to report whether the goals step is done, so it
     // never has to reach into the goal table itself.
     public boolean hasGoals(Long userId) {
@@ -159,26 +195,38 @@ public class GoalService {
                 int maintenance = request.maintenanceOverrideKcal() != null
                         ? request.maintenanceOverrideKcal()
                         : estimateMaintenance(biometrics);
-                if (request.adjustmentKcal() == null) {
-                    yield calorieGoalCalculator.adjustForGoal(maintenance, request.goalDirection());
-                }
-                int adjusted = maintenance + request.adjustmentKcal();
+                int adjusted = autoGoal(maintenance, request.adjustmentKcal(), request.goalDirection());
                 if (adjusted < MIN_CALORIE_GOAL || adjusted > MAX_CALORIE_GOAL) {
-                    throw new InvalidGoalException("adjustmentKcal",
-                            "Maintenance plus adjustment must be between "
-                                    + MIN_CALORIE_GOAL + " and " + MAX_CALORIE_GOAL);
+                    // With an adjustment the user can fix it there. Without one the
+                    // estimate itself is out of range, so the way out is their own
+                    // maintenance or a goal they type.
+                    if (request.adjustmentKcal() != null) {
+                        throw new InvalidGoalException("adjustmentKcal",
+                                "Maintenance plus adjustment must be between "
+                                        + MIN_CALORIE_GOAL + " and " + MAX_CALORIE_GOAL);
+                    }
+                    throw new InvalidGoalException("calorieGoalMode",
+                            "The estimated goal is outside " + MIN_CALORIE_GOAL + " to "
+                                    + MAX_CALORIE_GOAL + " kcal. Enter your own maintenance or a manual goal");
                 }
                 yield adjusted;
             }
             case MANUAL -> {
                 if (request.calorieGoal() == null) {
-                    throw new IllegalArgumentException(
-                            "calorie goal is required when mode is MANUAL"
-                    );
+                    throw new InvalidGoalException("calorieGoal",
+                            "Calorie goal is required when mode is MANUAL");
                 }
                 yield request.calorieGoal();
             }
         };
+    }
+
+    // The user's own adjustment wins over the built-in bulk or cut percentage.
+    private int autoGoal(int maintenance, Integer adjustmentKcal, GoalDirection direction) {
+        if (adjustmentKcal == null) {
+            return calorieGoalCalculator.adjustForGoal(maintenance, direction);
+        }
+        return maintenance + adjustmentKcal;
     }
 
     private int estimateMaintenance(UserBiometricsEntity biometrics) {
