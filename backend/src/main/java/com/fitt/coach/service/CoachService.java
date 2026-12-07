@@ -63,11 +63,16 @@ public class CoachService {
             throw new IllegalArgumentException("Finish at least one workout before asking the coach");
         }
 
+        GoalDirection goal = goalService.hasGoals(userId) ? goalService.getGoals(userId).goalDirection() : null;
+        Instant now = clock.instant();
+        String summary = CoachPromptBuilder.trainingSummary(recent, goal, now);
+
         // The server-wide budget before the user's own count, so a day the budget
-        // refuses does not use up one of the user's reviews.
-        long budgetRetryAfterSeconds = spendCap.secondsUntilAllowed();
-        if (budgetRetryAfterSeconds > 0) {
-            throw new CoachLimitException(budgetRetryAfterSeconds,
+        // refuses does not use up one of the user's reviews. The reservation is
+        // the most this call can cost.
+        CoachSpendCap.Reservation reservation = spendCap.tryReserve(largestCost(summary));
+        if (reservation == null) {
+            throw new CoachLimitException(spendCap.secondsUntilNextDay(),
                     "The coach has answered all it can for today. Try again tomorrow");
         }
 
@@ -75,14 +80,21 @@ public class CoachService {
         // up one of the day's reviews.
         long retryAfterSeconds = rateLimiter.tryAcquire(userId);
         if (retryAfterSeconds > 0) {
+            spendCap.settle(reservation, 0);
             throw new CoachLimitException(retryAfterSeconds);
         }
 
-        GoalDirection goal = goalService.hasGoals(userId) ? goalService.getGoals(userId).goalDirection() : null;
-        Instant now = clock.instant();
-        String summary = CoachPromptBuilder.trainingSummary(recent, goal, now);
+        // A call that throws keeps its reservation: it may still have been billed.
+        CoachModel.CoachAnswer answer = model.review(CoachPromptBuilder.INSTRUCTIONS, summary);
+        spendCap.settle(reservation, answer.tokens());
+        return new CoachReviewResponse(answer.text(), recent.size(), now);
+    }
 
-        String review = model.review(CoachPromptBuilder.INSTRUCTIONS, summary);
-        return new CoachReviewResponse(review, recent.size(), now);
+    // An upper estimate of one call: about one token per three characters of
+    // what is sent (English runs nearer four), plus the most the model may
+    // write.
+    private long largestCost(String summary) {
+        long sent = CoachPromptBuilder.INSTRUCTIONS.length() + summary.length();
+        return (sent + 2) / 3 + properties.getMaxTokens();
     }
 }

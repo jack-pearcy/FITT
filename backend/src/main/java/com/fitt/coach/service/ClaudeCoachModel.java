@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.net.URI;
 import java.time.Duration;
 import java.util.stream.Collectors;
 
@@ -31,12 +32,10 @@ public class ClaudeCoachModel implements CoachModel {
     private static final Logger log = LoggerFactory.getLogger(ClaudeCoachModel.class);
 
     private final CoachProperties properties;
-    private final CoachSpendCap spendCap;
     private final AnthropicClient client;
 
-    public ClaudeCoachModel(CoachProperties properties, CoachSpendCap spendCap) {
+    public ClaudeCoachModel(CoachProperties properties) {
         this.properties = properties;
-        this.spendCap = spendCap;
         String apiKey = properties.getApiKey();
         if (apiKey == null || apiKey.isBlank()) {
             this.client = null;
@@ -50,7 +49,7 @@ public class ClaudeCoachModel implements CoachModel {
                 .maxRetries(1);
         String baseUrl = properties.getBaseUrl();
         if (baseUrl != null && !baseUrl.isBlank()) {
-            builder.baseUrl(baseUrl.strip());
+            builder.baseUrl(checkedBaseUrl(baseUrl.strip()));
         }
         this.client = builder.build();
     }
@@ -61,7 +60,7 @@ public class ClaudeCoachModel implements CoachModel {
     }
 
     @Override
-    public String review(String instructions, String trainingSummary) {
+    public CoachAnswer review(String instructions, String trainingSummary) {
         if (client == null) {
             throw new CoachFailedException("The coach has no API key");
         }
@@ -87,13 +86,13 @@ public class ClaudeCoachModel implements CoachModel {
 
         // Token counts are what a review costs. They say nothing about its content.
         // Every kind is logged, since cache writes and reads are priced apart from
-        // plain input, and every kind is charged to the day's budget.
+        // plain input, and their sum goes back to CoachService for the budget.
         Usage usage = message.usage();
         long cacheWrite = usage.cacheCreationInputTokens().orElse(0L);
         long cacheRead = usage.cacheReadInputTokens().orElse(0L);
         log.info("Coach review: model {}, {} input, {} cache write, {} cache read, {} output tokens",
                 properties.getModel(), usage.inputTokens(), cacheWrite, cacheRead, usage.outputTokens());
-        spendCap.charge(usage.inputTokens() + cacheWrite + cacheRead + usage.outputTokens());
+        long tokens = usage.inputTokens() + cacheWrite + cacheRead + usage.outputTokens();
 
         if (message.stopReason().filter(StopReason.REFUSAL::equals).isPresent()) {
             throw new CoachFailedException("The coach declined to answer");
@@ -107,6 +106,26 @@ public class ClaudeCoachModel implements CoachModel {
         if (text.isEmpty()) {
             throw new CoachFailedException("The coach gave an empty answer");
         }
-        return text;
+        return new CoachAnswer(text, tokens);
+    }
+
+    // The key goes wherever this points, so only https, or plain http to this
+    // machine for a test's fake server. Anything else stops the server at start.
+    static String checkedBaseUrl(String baseUrl) {
+        URI uri;
+        try {
+            uri = URI.create(baseUrl);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("fitt.coach.base-url is not a valid address");
+        }
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        boolean https = "https".equalsIgnoreCase(scheme) && host != null;
+        boolean loopbackHttp = "http".equalsIgnoreCase(scheme)
+                && ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "[::1]".equals(host));
+        if (!https && !loopbackHttp) {
+            throw new IllegalStateException("fitt.coach.base-url must be https, or http to localhost");
+        }
+        return baseUrl;
     }
 }

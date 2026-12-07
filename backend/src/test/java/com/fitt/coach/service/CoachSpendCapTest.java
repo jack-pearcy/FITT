@@ -37,49 +37,89 @@ class CoachSpendCapTest {
     }
 
     @Test
-    void underTheBudget_allowed() {
+    void underTheBudget_reserved() {
         CoachSpendCap cap = new CoachSpendCap(10_000, new MovableClock(NOON));
 
-        cap.charge(9_999);
+        assertThat(cap.tryReserve(9_000)).isNotNull();
+        assertThat(cap.usedToday()).isEqualTo(9_000);
+    }
 
-        assertThat(cap.secondsUntilAllowed()).isZero();
+    // A reservation counts at once, so a second review started before the
+    // first one ends is refused when the first already reached the budget.
+    @Test
+    void reservationInFlight_refusesTheNextOnceTheBudgetIsReached() {
+        CoachSpendCap cap = new CoachSpendCap(10_000, new MovableClock(NOON));
+
+        assertThat(cap.tryReserve(10_000)).isNotNull();
+
+        assertThat(cap.tryReserve(1)).isNull();
     }
 
     @Test
-    void budgetReached_refusedUntilTheNextUtcDay() {
+    void settle_replacesTheReservationWithTheRealUse() {
+        CoachSpendCap cap = new CoachSpendCap(10_000, new MovableClock(NOON));
+        CoachSpendCap.Reservation reservation = cap.tryReserve(9_000);
+
+        cap.settle(reservation, 1_200);
+
+        assertThat(cap.usedToday()).isEqualTo(1_200);
+        assertThat(cap.tryReserve(9_000)).isNotNull();
+    }
+
+    @Test
+    void settleWithZero_handsTheReservationBack() {
         CoachSpendCap cap = new CoachSpendCap(10_000, new MovableClock(NOON));
 
-        cap.charge(10_000);
+        cap.settle(cap.tryReserve(9_000), 0);
 
-        assertThat(cap.secondsUntilAllowed()).isEqualTo(12 * 60 * 60);
+        assertThat(cap.usedToday()).isZero();
+    }
+
+    @Test
+    void reservationFromYesterday_chargesTodayWithTheRealUseOnly() {
+        MovableClock clock = new MovableClock(Instant.parse("2026-12-07T23:59:30Z"));
+        CoachSpendCap cap = new CoachSpendCap(10_000, clock);
+        CoachSpendCap.Reservation reservation = cap.tryReserve(9_000);
+
+        clock.now = Instant.parse("2026-12-08T00:00:20Z");
+        cap.settle(reservation, 1_200);
+
+        assertThat(cap.usedToday()).isEqualTo(1_200);
     }
 
     @Test
     void nextUtcDay_countStartsAgain() {
         MovableClock clock = new MovableClock(NOON);
         CoachSpendCap cap = new CoachSpendCap(10_000, clock);
-        cap.charge(25_000);
+        cap.tryReserve(25_000);
 
         clock.now = Instant.parse("2026-12-08T00:00:00Z");
 
         assertThat(cap.usedToday()).isZero();
-        assertThat(cap.secondsUntilAllowed()).isZero();
+        assertThat(cap.tryReserve(1)).isNotNull();
     }
 
     @Test
-    void lastSecondOfTheDay_refusedForAtLeastOneSecond() {
-        CoachSpendCap cap = new CoachSpendCap(10, new MovableClock(Instant.parse("2026-12-07T23:59:59.900Z")));
-
-        cap.charge(10);
-
-        assertThat(cap.secondsUntilAllowed()).isEqualTo(1);
-    }
-
-    @Test
-    void negativeCharge_ignored() {
+    void secondsUntilNextDay_fromNoon() {
         CoachSpendCap cap = new CoachSpendCap(10, new MovableClock(NOON));
 
-        cap.charge(-50);
+        assertThat(cap.secondsUntilNextDay()).isEqualTo(12 * 60 * 60);
+    }
+
+    // Rounded up, so a client that waits the whole Retry-After is not refused
+    // again for the part of a second the count left out.
+    @Test
+    void secondsUntilNextDay_roundsUp() {
+        CoachSpendCap cap = new CoachSpendCap(10, new MovableClock(Instant.parse("2026-12-07T23:59:58.100Z")));
+
+        assertThat(cap.secondsUntilNextDay()).isEqualTo(2);
+    }
+
+    @Test
+    void negativeReservation_holdsNothing() {
+        CoachSpendCap cap = new CoachSpendCap(10, new MovableClock(NOON));
+
+        cap.tryReserve(-50);
 
         assertThat(cap.usedToday()).isZero();
     }

@@ -14,6 +14,7 @@ import com.fitt.workouts.domain.MuscleGroup;
 import com.fitt.workouts.dto.CreateExerciseRequest;
 import com.fitt.workouts.service.ExerciseService;
 import com.fitt.workouts.service.WorkoutSessionService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,9 +27,12 @@ import org.springframework.test.web.servlet.ResultActions;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -69,6 +73,11 @@ class CoachReviewTest {
     @MockitoBean
     private CoachSpendCap spendCap;
 
+    @BeforeEach
+    void budgetLeftForToday() {
+        when(spendCap.tryReserve(anyLong())).thenReturn(new CoachSpendCap.Reservation(LocalDate.now(ZoneOffset.UTC), 1));
+    }
+
     private record Account(long id, String email, AuthTokens tokens) {
     }
 
@@ -77,7 +86,7 @@ class CoachReviewTest {
         Account account = register();
         finishSession(account, "private note about a sore knee");
         when(coachModel.isAvailable()).thenReturn(true);
-        when(coachModel.review(anyString(), anyString())).thenReturn("Solid week. Add 2.5 kg next time.");
+        when(coachModel.review(anyString(), anyString())).thenReturn(new CoachModel.CoachAnswer("Solid week. Add 2.5 kg next time.", 100));
 
         review(account, account.id())
                 .andExpect(status().isOk())
@@ -137,7 +146,7 @@ class CoachReviewTest {
         Account account = register();
         finishSession(account, null);
         when(coachModel.isAvailable()).thenReturn(true);
-        when(coachModel.review(anyString(), anyString())).thenReturn("ok");
+        when(coachModel.review(anyString(), anyString())).thenReturn(new CoachModel.CoachAnswer("ok", 100));
 
         for (int i = 0; i < 5; i++) {
             review(account, account.id()).andExpect(status().isOk());
@@ -156,15 +165,16 @@ class CoachReviewTest {
         Account account = register();
         finishSession(account, null);
         when(coachModel.isAvailable()).thenReturn(true);
-        when(coachModel.review(anyString(), anyString())).thenReturn("ok");
-        when(spendCap.secondsUntilAllowed()).thenReturn(3600L);
+        when(coachModel.review(anyString(), anyString())).thenReturn(new CoachModel.CoachAnswer("ok", 100));
+        when(spendCap.tryReserve(anyLong())).thenReturn(null);
+        when(spendCap.secondsUntilNextDay()).thenReturn(3600L);
 
         review(account, account.id())
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().string("Retry-After", "3600"));
         verify(coachModel, never()).review(anyString(), anyString());
 
-        when(spendCap.secondsUntilAllowed()).thenReturn(0L);
+        budgetLeftForToday();
         for (int i = 0; i < 5; i++) {
             review(account, account.id()).andExpect(status().isOk());
         }

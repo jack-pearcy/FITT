@@ -13,14 +13,20 @@ import java.time.ZoneOffset;
 // CoachRateLimiter bounds one account; this bounds the server's bill however
 // many accounts there are.
 //
-// Checked before each call and charged after it, from the usage the API
-// reports. Calls already in flight when the budget runs out still finish, so
-// the day can end a few reviews over; each is held to maxTokens of output.
+// A review reserves its largest possible cost before the call, in the same
+// locked step as the check, so reviews running at the same time each count
+// from the start and the day can end at most one reservation over. After the
+// call the reservation is settled to what the API reported. A call that fails
+// keeps its whole reservation, since it may still have been billed.
 //
 // In memory and per instance, like CoachRateLimiter: right for one backend
 // container. A restart starts the day's count again at zero.
 @Component
 public class CoachSpendCap {
+
+    // A hold on part of one day's budget, returned by tryReserve.
+    public record Reservation(LocalDate day, long tokens) {
+    }
 
     private final long dailyTokenBudget;
     private final Clock clock;
@@ -38,20 +44,38 @@ public class CoachSpendCap {
         this.clock = clock;
     }
 
-    // 0 when a review may go ahead, otherwise the seconds until the next UTC day.
-    public synchronized long secondsUntilAllowed() {
+    // Holds the tokens and returns the reservation, or null when the day's
+    // budget is already used up.
+    public synchronized Reservation tryReserve(long tokens) {
         LocalDate today = rollOver();
-        if (used < dailyTokenBudget) {
-            return 0;
+        if (used >= dailyTokenBudget) {
+            return null;
         }
-        long seconds = Duration.between(clock.instant(), today.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant())
-                .toSeconds();
-        return Math.max(1, seconds);
+        long held = Math.max(0, tokens);
+        used += held;
+        return new Reservation(today, held);
     }
 
-    public synchronized void charge(long tokens) {
-        rollOver();
-        used += Math.max(0, tokens);
+    // Replaces the reservation with what the call really used. 0 hands the
+    // whole reservation back. A reservation from a day already over only
+    // charges today with the real use.
+    public synchronized void settle(Reservation reservation, long actualTokens) {
+        LocalDate today = rollOver();
+        long actual = Math.max(0, actualTokens);
+        if (reservation.day().equals(today)) {
+            used = Math.max(0, used - reservation.tokens() + actual);
+        } else {
+            used += actual;
+        }
+    }
+
+    // Seconds until the next UTC day, rounded up so a client that waits this
+    // long is not refused again.
+    public long secondsUntilNextDay() {
+        long millis = Duration.between(clock.instant(),
+                LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant())
+                .toMillis();
+        return Math.max(1, (millis + 999) / 1000);
     }
 
     public synchronized long usedToday() {

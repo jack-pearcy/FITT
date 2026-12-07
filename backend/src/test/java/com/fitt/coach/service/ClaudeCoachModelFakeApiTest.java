@@ -15,13 +15,11 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // The real ClaudeCoachModel and the real Anthropic SDK against a fake API on
 // localhost. Nothing leaves the machine and no real key is used: the test sees
@@ -71,11 +69,11 @@ class ClaudeCoachModelFakeApiTest {
 
     @Test
     void review_sendsOnlyTheInstructionsAndSummary() {
-        ClaudeCoachModel model = new ClaudeCoachModel(properties(), spendCap());
+        ClaudeCoachModel model = new ClaudeCoachModel(properties());
 
-        String answer = model.review("Coach instructions", "Training summary");
+        CoachModel.CoachAnswer answer = model.review("Coach instructions", "Training summary");
 
-        assertThat(answer).isEqualTo("Keep the squat volume, add a rest day.");
+        assertThat(answer.text()).isEqualTo("Keep the squat volume, add a rest day.");
         assertThat(requestBodies).hasSize(1);
         assertThat(apiKeys).containsExactly("fake-test-key");
         JsonNode body = JsonMapper.builder().build().readTree(requestBodies.get(0));
@@ -91,7 +89,7 @@ class ClaudeCoachModelFakeApiTest {
 
     @Test
     void review_logsEveryKindOfTokenAndNoContent(CapturedOutput output) {
-        ClaudeCoachModel model = new ClaudeCoachModel(properties(), spendCap());
+        ClaudeCoachModel model = new ClaudeCoachModel(properties());
 
         model.review("Coach instructions", "Training summary");
 
@@ -105,13 +103,26 @@ class ClaudeCoachModelFakeApiTest {
     }
 
     @Test
-    void review_countsEveryKindOfTokenAgainstTheDailyBudget() {
-        CoachSpendCap cap = spendCap();
-        ClaudeCoachModel model = new ClaudeCoachModel(properties(), cap);
+    void review_returnsEveryKindOfTokenAddedUp() {
+        ClaudeCoachModel model = new ClaudeCoachModel(properties());
 
-        model.review("Coach instructions", "Training summary");
+        CoachModel.CoachAnswer answer = model.review("Coach instructions", "Training summary");
 
-        assertThat(cap.usedToday()).isEqualTo(1200 + 500 + 2600 + 340);
+        assertThat(answer.tokens()).isEqualTo(1200 + 500 + 2600 + 340);
+    }
+
+    // The key goes wherever base-url points: only https, or http to this machine.
+    @Test
+    void baseUrl_httpsOrLoopbackHttpOnly() {
+        assertThat(ClaudeCoachModel.checkedBaseUrl("https://api.example.test")).isEqualTo("https://api.example.test");
+        assertThat(ClaudeCoachModel.checkedBaseUrl("http://127.0.0.1:8089")).isEqualTo("http://127.0.0.1:8089");
+        assertThat(ClaudeCoachModel.checkedBaseUrl("http://localhost:8089")).isEqualTo("http://localhost:8089");
+        assertThatThrownBy(() -> ClaudeCoachModel.checkedBaseUrl("http://api.example.test"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> ClaudeCoachModel.checkedBaseUrl("ftp://localhost"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> ClaudeCoachModel.checkedBaseUrl("not a url"))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     private CoachProperties properties() {
@@ -121,7 +132,4 @@ class ClaudeCoachModelFakeApiTest {
         return properties;
     }
 
-    private static CoachSpendCap spendCap() {
-        return new CoachSpendCap(500_000, Clock.fixed(Instant.parse("2026-12-07T12:00:00Z"), ZoneOffset.UTC));
-    }
 }
