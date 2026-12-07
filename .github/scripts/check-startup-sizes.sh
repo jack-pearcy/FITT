@@ -17,7 +17,13 @@ failed=0
 cd "$root"
 
 while IFS= read -r -d '' file; do
-  lines=$(wc -l < "$file" | tr -d ' ')
+  if [ ! -f "$file" ]; then
+    echo "::error file=$file::$file is tracked but cannot be read (a broken link?)."
+    failed=1
+    continue
+  fi
+  # awk counts a last line with no newline at the end; wc -l does not.
+  lines=$(awk 'END { print NR }' "$file")
   if [ "$lines" -gt "$max_lines" ]; then
     echo "::error file=$file::$file has $lines lines; the limit is $max_lines. Make it a pointer and move the detail to a file read when needed."
     failed=1

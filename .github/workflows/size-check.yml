@@ -16,10 +16,11 @@ name: Size check
 permissions:
   contents: read
 
-# A newer push to the same branch or PR replaces the older check.
+# A newer push to the same PR replaces the older check. Runs on main are never
+# cancelled, the same as ci.yml.
 concurrency:
   group: size-check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   startup-sizes:
