@@ -38,6 +38,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 
@@ -427,13 +428,14 @@ public class WorkoutSessionServiceImpl implements WorkoutSessionService {
     //
     // Never refused, for the reason given at finishTime: the phone would send
     // the same start with the same client id on every retry.
+    //
+    // Cut to microseconds, what the column keeps, so the first answer and a
+    // retry's answer (read back from the row) carry the same start.
     private static Instant startTime(Instant fromDevice) {
         Instant now = Instant.now();
         Instant usable = DeviceTimes.orNullWhenOutOfBounds(fromDevice, now);
-        if (usable == null || usable.isAfter(now)) {
-            return now;
-        }
-        return usable;
+        Instant start = (usable == null || usable.isAfter(now)) ? now : usable;
+        return start.truncatedTo(ChronoUnit.MICROS);
     }
 
     // Every session is read through the owner. Another user's session reads as
