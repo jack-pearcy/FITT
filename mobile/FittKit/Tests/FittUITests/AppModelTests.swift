@@ -3338,6 +3338,286 @@ struct AppModelTests {
         #expect(suggestion.targetText(units: .metric) == "102.06 kg × 8, 3 sets")
         #expect(suggestion.targetText(units: .imperial) == "225 lb × 8, 3 sets")
     }
+
+    // MARK: Answers that land after the session ended
+
+    /// Workout 12, open, with one bench press entry (id 30) holding `sets`.
+    private func openWorkoutJSON(sets: String = "") -> String {
+        let bench = #"{"id":1,"name":"Barbell Bench Press","muscleGroup":"CHEST","custom":false}"#
+        let entry = #"{"id":30,"orderIndex":0,"exercise":\#(bench),"sets":[\#(sets)]}"#
+        return #"{"id":12,"ownerUserId":7,"planId":5,"startedAt":"2026-11-16T05:20:32Z","finishedAt":null,"notes":null,"exerciseEntries":[\#(entry)]}"#
+    }
+
+    @Test("a sessions answer that lands after sign-out changes nothing")
+    func lateSessionsAfterSignOut() async {
+        let server = StubServer()
+        let model = await signedInModel(server, biometrics: true, goals: true)
+        let open = openWorkoutJSON()
+        server.respond { _ in
+            var answer = StubResponse.json(200, "[\(open)]")
+            // The list is held until the user has signed out.
+            answer.before = { await model.signOut() }
+            return answer
+        }
+
+        let loaded = await model.loadSessions()
+
+        #expect(!loaded)
+        #expect(model.phase == .signedOut)
+        #expect(model.activeSession == nil)
+        #expect(model.history == nil)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test("a password change that lands after sign-out stores no tokens")
+    func latePasswordChangeAfterSignOut() async {
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        let newToken = makeToken(userId: 10, expiresAt: now.addingTimeInterval(7200))
+        let store = liveStore()
+        let model = await signedIn(server, store: store)
+        server.respond { request in
+            guard request.path.hasSuffix("/account/password") else { return .json(200, onboardingDone) }
+            var answer = StubResponse.json(200, #"{"token":"\#(newToken)","refreshToken":"refresh-2"}"#)
+            // The new pair is held until the user has signed out.
+            answer.before = { await model.signOut() }
+            return answer
+        }
+
+        let changed = await model.changePassword(current: "the-old-test-password", new: "the-new-test-password")
+
+        #expect(!changed)
+        #expect(model.phase == .signedOut)
+        #expect(store.read() == nil)
+    }
+
+    @Test("an account deletion that lands after another user signs in leaves their session alone")
+    func lateDeletionAfterNewSignIn() async throws {
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        let other = makeToken(userId: 8, expiresAt: now.addingTimeInterval(3600))
+        let store = liveStore()
+        let model = await signedIn(server, store: store)
+        server.respond { request in
+            if request.path.hasSuffix("/logout") { return StubResponse(status: 204) }
+            if request.path.hasSuffix("/login") { return .json(200, #"{"token":"\#(other)","refreshToken":"refresh-8"}"#) }
+            guard request.path.hasSuffix("/account/delete") else { return .json(200, onboardingDone) }
+            var answer = StubResponse(status: 204)
+            // User 10's deletion is held while they sign out and user 8 signs in.
+            answer.before = {
+                await model.signOut()
+                await model.signIn(email: "other@example.com", password: "correct horse battery")
+            }
+            return answer
+        }
+
+        let deleted = await model.deleteAccount(password: "a-long-test-password")
+
+        #expect(!deleted)
+        #expect(model.phase == .signedIn(userId: 8))
+        #expect(store.read()?.refreshToken == "refresh-8")
+        #expect(model.notice == nil)
+    }
+
+    @Test("a set answer that lands after sign-out starts no rest and no Live Activity")
+    func lateSetAfterSignOut() async throws {
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        server.respond { _ in .json(200, onboardingDone) }
+        let store = InMemoryTokenStore(token: makeToken(userId: 7, expiresAt: now.addingTimeInterval(3600)))
+        let activities = FakeRestActivities()
+        let alerts = FakeRestAlerts()
+        let suite = "late-set-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = now
+        let model = AppModel(
+            backend: server.backend(tokenStore: store), tokenStore: store,
+            restAlerts: alerts, restActivities: activities,
+            deviceSettings: DeviceSettings(defaults: defaults), now: { now })
+        await model.start()
+        let open = openWorkoutJSON()
+        server.respond { _ in .json(200, "[\(open)]") }
+        await model.loadActiveSession()
+        #expect(model.activeSession?.id == 12)
+        let logged = openWorkoutJSON(sets: #"{"id":101,"setNumber":1,"reps":8,"weight":100.00,"rpe":null,"completed":true}"#)
+        server.respond { _ in
+            var answer = StubResponse.json(200, logged)
+            // The saved set is held until the user has signed out.
+            answer.before = { await model.signOut() }
+            return answer
+        }
+
+        let saved = await model.logSet(SetDraft(weight: "100", reps: "8"), entryId: 30)
+        await model.restAlertTask?.value
+
+        #expect(!saved)
+        #expect(model.phase == .signedOut)
+        #expect(model.activeSession == nil)
+        #expect(model.restTimer == nil)
+        #expect(activities.showCount == 0)
+        #expect(alerts.permissionAsks == 0)
+        #expect(alerts.scheduledCount == 0)
+    }
+
+    @Test("an answer from the old account does not show after signing in as another user")
+    func oldAccountAnswerAfterNewSignIn() async {
+        let server = StubServer()
+        let model = await signedInModel(server, biometrics: true, goals: true)
+        let other = makeToken(userId: 8, expiresAt: now.addingTimeInterval(3600))
+        let onboardingDone = onboardingDone
+        server.respond { request in
+            if request.path.hasSuffix("/login") { return .json(200, #"{"token":"\#(other)","refreshToken":"refresh-8"}"#) }
+            guard request.path == "/api/users/7/exercises" else { return .json(200, onboardingDone) }
+            var answer = StubResponse.json(200, #"[{"id":1,"name":"Barbell Bench Press","muscleGroup":"CHEST","custom":false}]"#)
+            // User 7's library is held while they sign out and user 8 signs in.
+            answer.before = {
+                await model.signOut()
+                await model.signIn(email: "other@example.com", password: "correct horse battery")
+            }
+            return answer
+        }
+
+        await model.loadExercises()
+
+        #expect(model.phase == .signedIn(userId: 8))
+        #expect(model.exercises == nil)
+        #expect(model.errorMessage == nil)
+    }
+
+    // MARK: A Keychain that cannot be read or cannot delete
+
+    @Test("a Keychain that cannot be read keeps the session and the drafts")
+    func lockedKeychainAtLaunch() async {
+        let folder = draftsFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        server.respond { _ in .json(200, onboardingDone) }
+        let store = LockedStore(
+            token: makeToken(userId: 7, expiresAt: now.addingTimeInterval(600)), refreshToken: "refresh-1", locked: false)
+        let now = now
+        func launch() -> AppModel {
+            AppModel(
+                backend: server.backend(tokenStore: store, now: { now }),
+                tokenStore: store,
+                drafts: DraftStore(directory: folder, now: { now }),
+                now: { now })
+        }
+        let first = launch()
+        await first.start()
+        first.keepPlanDraft(namedDraft("Half built"), editing: nil)
+        store.lockDevice()
+        let sentBefore = server.requests.count
+
+        let relaunched = launch()
+        await relaunched.start()
+
+        #expect(relaunched.phase == .loading)
+        #expect(relaunched.errorMessage == "Unlock your iPhone to continue.")
+        #expect(store.clears == 0)
+        #expect(store.stored?.refreshToken == "refresh-1")
+        #expect(server.requests.count == sentBefore)
+
+        // Try Again once the phone is unlocked restores the session as it was.
+        store.unlockDevice()
+        await relaunched.start()
+
+        #expect(relaunched.phase == .signedIn(userId: 7))
+        #expect(relaunched.errorMessage == nil)
+        #expect(relaunched.savedPlanDraft(editing: nil)?.name == "Half built")
+    }
+
+    @Test("a sign-out while the Keychain cannot be read stays signed in and keeps the drafts")
+    func lockedKeychainAtSignOut() async {
+        let folder = draftsFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        server.respond { request in
+            request.path.hasSuffix("/logout") ? StubResponse(status: 204) : .json(200, onboardingDone)
+        }
+        let store = LockedStore(
+            token: makeToken(userId: 7, expiresAt: now.addingTimeInterval(600)), refreshToken: "refresh-1", locked: false)
+        let now = now
+        let model = AppModel(
+            backend: server.backend(tokenStore: store, now: { now }),
+            tokenStore: store,
+            drafts: DraftStore(directory: folder, now: { now }),
+            now: { now })
+        await model.start()
+        model.keepPlanDraft(namedDraft("Half built"), editing: nil)
+
+        store.lockDevice()
+        await model.signOut()
+
+        #expect(model.phase == .signedIn(userId: 7))
+        #expect(model.errorMessage == "Unlock your iPhone to continue.")
+        #expect(store.clears == 0)
+        #expect(store.stored?.refreshToken == "refresh-1")
+        #expect(model.savedPlanDraft(editing: nil)?.name == "Half built")
+        #expect(!server.requests.contains { $0.path.hasSuffix("/logout") })
+    }
+
+    @Test("a sign-out whose Keychain delete fails stays signed in with a message and still revokes the login on the server")
+    func signOutKeptWhenDeleteFails() async {
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        server.respond { request in
+            request.path.hasSuffix("/logout") ? StubResponse(status: 204) : .json(200, onboardingDone)
+        }
+        let store = UndeletableStore(liveStore())
+        let now = now
+        let model = AppModel(backend: server.backend(tokenStore: store, now: { now }), tokenStore: store, now: { now })
+        await model.start()
+
+        await model.signOut()
+
+        #expect(model.phase == .signedIn(userId: 10))
+        #expect(model.onboardingComplete == true)
+        #expect(model.errorMessage == "This device could not forget the session. Try signing out again.")
+        // The user asked to leave: the server ends the login even though this device
+        // could not forget it, so the leftover token dies at its next refresh.
+        let logout = server.requests.first { $0.path.hasSuffix("/logout") }
+        #expect(logout != nil)
+        #expect(logout.flatMap { try? JSONSerialization.jsonObject(with: $0.body) as? [String: String] }
+            == ["refreshToken": "refresh-1"])
+    }
+
+    @Test("account deletion signs out even when the Keychain delete fails")
+    func deleteAccountWhenDeleteFails() async {
+        let server = StubServer()
+        let onboardingDone = onboardingDone
+        server.respond { request in
+            request.path.hasSuffix("/account/delete") ? StubResponse(status: 204) : .json(200, onboardingDone)
+        }
+        let store = UndeletableStore(liveStore())
+        let now = now
+        let model = AppModel(backend: server.backend(tokenStore: store, now: { now }), tokenStore: store, now: { now })
+        await model.start()
+
+        let deleted = await model.deleteAccount(password: "a-long-test-password")
+
+        #expect(deleted)
+        #expect(model.phase == .signedOut)
+        #expect(model.notice == "Your account was deleted.")
+        #expect(model.errorMessage == nil)
+    }
+}
+
+/// A Keychain that reads and saves but cannot delete the stored pair.
+private final class UndeletableStore: TokenStore, @unchecked Sendable {
+    private let inner: InMemoryTokenStore
+
+    init(_ inner: InMemoryTokenStore) { self.inner = inner }
+
+    func read() throws -> SessionTokens? { inner.read() }
+    func save(_ tokens: SessionTokens) throws { inner.save(tokens) }
+    func clear() throws { throw LockedStore.lockedError }
+    func replace(refreshToken expected: String, with tokens: SessionTokens) throws -> Bool {
+        inner.replace(refreshToken: expected, with: tokens)
+    }
+    func clear(ifRefreshTokenIs expected: String) throws -> Bool { throw LockedStore.lockedError }
 }
 
 /// Runs an action the first time the model waits between rereads, standing in

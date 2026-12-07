@@ -50,6 +50,9 @@ public class OnboardingServiceImpl implements OnboardingService {
                                 request.unitsPreference()
                         ))
                 );
+        // Same transaction, so the stored AUTO goal never lags the body details
+        // the maintenance estimate is read from.
+        goalService.recalculateAuto(userId);
     }
 
     @Override

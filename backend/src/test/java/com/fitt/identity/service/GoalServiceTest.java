@@ -7,10 +7,13 @@ import com.fitt.identity.domain.GoalDirection;
 import com.fitt.identity.domain.UnitsPreference;
 import com.fitt.identity.domain.UserBiometricsEntity;
 import com.fitt.identity.domain.UserGoalEntity;
+import com.fitt.identity.dto.GoalsResponse;
 import com.fitt.identity.dto.SaveGoalsRequest;
 import com.fitt.identity.repository.UserBiometricsRepository;
 import com.fitt.identity.repository.UserGoalRepository;
 import com.fitt.identity.service.exception.BiometricsNotFoundException;
+import com.fitt.identity.service.exception.InvalidGoalException;
+import com.fitt.measurements.service.BodyWeightService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -51,6 +54,9 @@ class GoalServiceTest {
 
     @Mock
     private CalorieGoalCalculator calorieGoalCalculator;
+
+    @Mock
+    private BodyWeightService bodyWeightService;
 
     @InjectMocks
     private GoalService service;
@@ -139,7 +145,7 @@ class GoalServiceTest {
     }
 
     @Test
-    void saveGoals_manualMode_nullCalorieGoal_throwsIllegalArgumentException() {
+    void saveGoals_manualMode_nullCalorieGoal_throwsInvalidGoalOnCalorieGoal() {
         UserBiometricsEntity biometrics = sampleBiometrics();
         when(biometricsRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(biometrics));
 
@@ -148,10 +154,122 @@ class GoalServiceTest {
                 CalorieGoalMode.MANUAL, null, null, null);
 
         assertThatThrownBy(() -> service.saveGoals(USER_ID, request))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("MANUAL");
+                .isInstanceOf(InvalidGoalException.class)
+                .hasMessage("Calorie goal is required when mode is MANUAL")
+                .satisfies(ex -> assertThat(((InvalidGoalException) ex).getField()).isEqualTo("calorieGoal"));
 
         verify(goalRepository, never()).save(any(UserGoalEntity.class));
+    }
+
+    // The real calculator, so the stored goal and the weekly rate are the
+    // numbers a client would see after the body details change.
+    private GoalService withRealCalculator() {
+        return new GoalService(goalRepository, biometricsRepository, tdeeService,
+                new CalorieGoalCalculator(), bodyWeightService);
+    }
+
+    @Test
+    void autoMaintain_thenWeightChanges_goalFollowsAndWeeklyRateIsZero() {
+        GoalService real = withRealCalculator();
+        // Saved at the old estimate of 2,500. The user then logs a heavier body.
+        UserGoalEntity goal = new UserGoalEntity(
+                USER_ID, GoalDirection.MAINTAIN, null, null, CalorieGoalMode.AUTO, 2500);
+        when(goalRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(goal));
+        when(biometricsRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(sampleBiometrics()));
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(2700);
+        when(bodyWeightService.getLatestWeightKg(USER_ID)).thenReturn(Optional.empty());
+
+        real.recalculateAuto(USER_ID);
+
+        assertThat(goal.getCalorieGoal()).isEqualTo(2700);
+        GoalsResponse response = real.getGoals(USER_ID);
+        assertThat(response.maintenanceKcal()).isEqualTo(2700);
+        assertThat(response.weeklyRateKg()).isEqualByComparingTo("0");
+        assertThat(response.rateWarning()).isNull();
+    }
+
+    @Test
+    void autoWithAdjustment_biometricsChange_goalKeepsTheAdjustment() {
+        UserGoalEntity goal = new UserGoalEntity(
+                USER_ID, GoalDirection.CUT, null, null, CalorieGoalMode.AUTO, 2100);
+        goal.setCalorieInputs(null, -400);
+        when(goalRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(goal));
+        when(biometricsRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(sampleBiometrics()));
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(2700);
+
+        withRealCalculator().recalculateAuto(USER_ID);
+
+        assertThat(goal.getCalorieGoal()).isEqualTo(2300);
+        assertThat(goal.getDailyAdjustmentKcal()).isEqualTo(-400);
+    }
+
+    @Test
+    void autoBulk_biometricsChange_goalUsesTheBuiltInPercentage() {
+        UserGoalEntity goal = new UserGoalEntity(
+                USER_ID, GoalDirection.BULK, null, null, CalorieGoalMode.AUTO, 2875);
+        when(goalRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(goal));
+        when(biometricsRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(sampleBiometrics()));
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(2000);
+
+        withRealCalculator().recalculateAuto(USER_ID);
+
+        assertThat(goal.getCalorieGoal()).isEqualTo(2300);
+    }
+
+    @Test
+    void autoRecalculation_outsideTheBounds_isClampedNotRefused() {
+        UserGoalEntity low = new UserGoalEntity(
+                USER_ID, GoalDirection.CUT, null, null, CalorieGoalMode.AUTO, 2000);
+        when(goalRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(low));
+        when(biometricsRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(sampleBiometrics()));
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(400);
+
+        withRealCalculator().recalculateAuto(USER_ID);
+        assertThat(low.getCalorieGoal()).isEqualTo(500);
+
+        UserGoalEntity high = new UserGoalEntity(
+                USER_ID, GoalDirection.BULK, null, null, CalorieGoalMode.AUTO, 3000);
+        when(goalRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(high));
+        when(tdeeService.calculate(any(), any(), any(), any(), any())).thenReturn(16000);
+
+        withRealCalculator().recalculateAuto(USER_ID);
+        assertThat(high.getCalorieGoal()).isEqualTo(10000);
+    }
+
+    @Test
+    void autoWithOverride_biometricsChange_goalUnchanged() {
+        UserGoalEntity goal = new UserGoalEntity(
+                USER_ID, GoalDirection.CUT, null, null, CalorieGoalMode.AUTO, 2200);
+        goal.setCalorieInputs(2600, -400);
+        when(goalRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(goal));
+
+        withRealCalculator().recalculateAuto(USER_ID);
+
+        // The user's own maintenance does not move with their body details.
+        assertThat(goal.getCalorieGoal()).isEqualTo(2200);
+        verifyNoInteractions(tdeeService);
+    }
+
+    @Test
+    void manualGoal_biometricsChange_goalUnchanged() {
+        UserGoalEntity goal = new UserGoalEntity(
+                USER_ID, GoalDirection.CUT, null, null, CalorieGoalMode.MANUAL, 2100);
+        when(goalRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.of(goal));
+
+        withRealCalculator().recalculateAuto(USER_ID);
+
+        assertThat(goal.getCalorieGoal()).isEqualTo(2100);
+        verifyNoInteractions(tdeeService);
+    }
+
+    @Test
+    void noGoalYet_biometricsChange_doesNothing() {
+        when(goalRepository.findByOwnerUserId(USER_ID)).thenReturn(Optional.empty());
+
+        withRealCalculator().recalculateAuto(USER_ID);
+
+        verify(goalRepository, never()).save(any(UserGoalEntity.class));
+        verifyNoInteractions(tdeeService);
     }
 
     private UserBiometricsEntity sampleBiometrics() {
