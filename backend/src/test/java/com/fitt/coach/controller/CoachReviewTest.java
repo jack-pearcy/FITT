@@ -1,6 +1,7 @@
 package com.fitt.coach.controller;
 
 import com.fitt.coach.service.CoachModel;
+import com.fitt.coach.service.CoachSpendCap;
 import com.fitt.coach.service.exception.CoachFailedException;
 import com.fitt.identity.repository.UserRepository;
 import com.fitt.identity.service.AuthTokens;
@@ -13,6 +14,7 @@ import com.fitt.workouts.domain.MuscleGroup;
 import com.fitt.workouts.dto.CreateExerciseRequest;
 import com.fitt.workouts.service.ExerciseService;
 import com.fitt.workouts.service.WorkoutSessionService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,9 +27,12 @@ import org.springframework.test.web.servlet.ResultActions;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -63,6 +68,16 @@ class CoachReviewTest {
     @MockitoBean
     private CoachModel coachModel;
 
+    // Replaced so one test can use up the day's budget without touching the
+    // others: a mock answers 0, which lets every review through.
+    @MockitoBean
+    private CoachSpendCap spendCap;
+
+    @BeforeEach
+    void budgetLeftForToday() {
+        when(spendCap.tryReserve(anyLong())).thenReturn(new CoachSpendCap.Reservation(LocalDate.now(ZoneOffset.UTC), 1));
+    }
+
     private record Account(long id, String email, AuthTokens tokens) {
     }
 
@@ -71,7 +86,7 @@ class CoachReviewTest {
         Account account = register();
         finishSession(account, "private note about a sore knee");
         when(coachModel.isAvailable()).thenReturn(true);
-        when(coachModel.review(anyString(), anyString())).thenReturn("Solid week. Add 2.5 kg next time.");
+        when(coachModel.review(anyString(), anyString())).thenReturn(new CoachModel.CoachAnswer("Solid week. Add 2.5 kg next time.", 100));
 
         review(account, account.id())
                 .andExpect(status().isOk())
@@ -131,7 +146,7 @@ class CoachReviewTest {
         Account account = register();
         finishSession(account, null);
         when(coachModel.isAvailable()).thenReturn(true);
-        when(coachModel.review(anyString(), anyString())).thenReturn("ok");
+        when(coachModel.review(anyString(), anyString())).thenReturn(new CoachModel.CoachAnswer("ok", 100));
 
         for (int i = 0; i < 5; i++) {
             review(account, account.id()).andExpect(status().isOk());
@@ -141,6 +156,28 @@ class CoachReviewTest {
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"));
         verify(coachModel, times(5)).review(anyString(), anyString());
+    }
+
+    // The server-wide budget is checked before the user's own count, so a day
+    // the budget refuses leaves the user's five reviews untouched.
+    @Test
+    void review_pastTheServerBudget_returns429AndKeepsTheUsersAllowance() throws Exception {
+        Account account = register();
+        finishSession(account, null);
+        when(coachModel.isAvailable()).thenReturn(true);
+        when(coachModel.review(anyString(), anyString())).thenReturn(new CoachModel.CoachAnswer("ok", 100));
+        when(spendCap.tryReserve(anyLong())).thenReturn(null);
+        when(spendCap.secondsUntilNextDay()).thenReturn(3600L);
+
+        review(account, account.id())
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "3600"));
+        verify(coachModel, never()).review(anyString(), anyString());
+
+        budgetLeftForToday();
+        for (int i = 0; i < 5; i++) {
+            review(account, account.id()).andExpect(status().isOk());
+        }
     }
 
     @Test
