@@ -172,8 +172,19 @@ public class MfaService {
         if (credential.isLockedAt(now)) {
             throw new MfaLockedException(credential.secondsUntilUnlocked(now));
         }
+        if (credential.isPastCeiling(TOTP_CEILING)) {
+            // The same ceiling as the second step, and the same answer: the
+            // code is never checked and the miss is not counted. Without it
+            // the guessing could go on at five tries a day for good. There are
+            // no recovery codes yet, so no code of any shape gets through. The
+            // owner starts setup again, which takes the password.
+            throw new MfaLockedException(MAX_LOCK.toSeconds());
+        }
         if (!totpMatches(credential, normalize(code), now)) {
             credential.recordFailure(now, MAX_FAILURES, LOCK_FOR, MAX_LOCK);
+            if (credential.isLockedAt(now)) {
+                log.warn("Two-step sign-in locked for user {} after repeated wrong codes", userId);
+            }
             throw new InvalidMfaCodeException();
         }
         credential.recordSuccess();
