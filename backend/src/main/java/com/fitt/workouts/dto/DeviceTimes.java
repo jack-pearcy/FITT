@@ -10,6 +10,9 @@ import java.time.Instant;
 // A session's finish time has a tighter upper bound, the server's clock itself,
 // because the plan rotation orders sessions by it. WorkoutSessionServiceImpl
 // applies it.
+// A session's start time is clamped to the server's clock like the finish, so
+// the finish is never stored before it. WorkoutSessionServiceImpl applies that
+// too.
 // A time outside the bound is dropped, not refused. The device would send the
 // same time on every retry, so a 400 would never clear: the set would never be
 // stored and the session could never be finished.
