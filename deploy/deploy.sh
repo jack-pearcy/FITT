@@ -59,7 +59,9 @@ current_tag() {
 # for a name Caddy does not serve and every deploy would fail.
 site_domain() {
     local raw value
-    raw="$(sed -n 's/^DOMAIN=//p' .env | head -n 1)"
+    # The last line wins, as in Compose, and "export DOMAIN=" or blanks before
+    # the name are read like a plain line.
+    raw="$(sed -n 's/^[[:space:]]*\(export[[:space:]][[:space:]]*\)\{0,1\}DOMAIN=//p' .env | tail -n 1)"
     # Leading blanks go first, so a quoted value is seen as one.
     value="${raw#"${raw%%[![:space:]]*}"}"
     case "$value" in

@@ -161,6 +161,16 @@ for line in 'DOMAIN=x.example\r' 'DOMAIN="x.example"\r' 'DOMAIN=x.example   ' 'D
     ( cd "$WORK/domain" && echo "[$(site_domain)]" )
 done
 
+echo "--- 8f. the last DOMAIN line wins, and export or a blank before it is fine"
+# Expect [b.example], then [x.example] twice. Compose takes the last of two
+# lines, so Caddy serves that one, and it reads "export DOMAIN=" like "DOMAIN=".
+printf 'DOMAIN=a.example\nOTHER=1\nDOMAIN=b.example\n' > "$WORK/domain/.env"
+( cd "$WORK/domain" && echo "[$(site_domain)]" )
+for line in 'export DOMAIN=x.example' '  DOMAIN=x.example'; do
+    printf '%s\n' "$line" > "$WORK/domain/.env"
+    ( cd "$WORK/domain" && echo "[$(site_domain)]" )
+done
+
 echo "--- 8d. main refuses a missing or empty DOMAIN before anything changes"
 # Expect the "DOMAIN is not set" line and rc=1 three times, and never "docker
 # was called": the check comes before the registry login.
