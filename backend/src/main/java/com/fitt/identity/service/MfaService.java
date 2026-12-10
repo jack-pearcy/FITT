@@ -183,7 +183,7 @@ public class MfaService {
         if (!totpMatches(credential, normalize(code), now)) {
             credential.recordFailure(now, MAX_FAILURES, LOCK_FOR, MAX_LOCK);
             if (credential.isLockedAt(now)) {
-                log.warn("Two-step sign-in locked for user {} after repeated wrong codes", userId);
+                log.warn("Two-step setup locked for user {} after repeated wrong codes", userId);
             }
             throw new InvalidMfaCodeException();
         }

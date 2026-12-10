@@ -521,7 +521,7 @@ class MfaFlowTest {
         Account account = register();
         byte[] secret = secretFrom(setup(account, account.password()));
         String wrong = wrongCode(secret);
-        String warning = "Two-step sign-in locked for user " + account.id() + " after repeated wrong codes";
+        String warning = "Two-step setup locked for user " + account.id() + " after repeated wrong codes";
 
         for (int i = 0; i < 4; i++) {
             confirm(account, wrong).andExpect(status().isBadRequest());
