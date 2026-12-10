@@ -6,7 +6,11 @@ public class CoachLimitException extends RuntimeException {
     private final long retryAfterSeconds;
 
     public CoachLimitException(long retryAfterSeconds) {
-        super("You have reached today's limit for coach reviews");
+        this(retryAfterSeconds, "You have reached today's limit for coach reviews");
+    }
+
+    public CoachLimitException(long retryAfterSeconds, String message) {
+        super(message);
         this.retryAfterSeconds = retryAfterSeconds;
     }
 
