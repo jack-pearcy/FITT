@@ -148,8 +148,43 @@ for line in 'DOMAIN=x.example' 'DOMAIN="x.example"' "DOMAIN='x.example'" 'OTHER=
     ( cd "$WORK/domain" && echo "[$(site_domain)]" )
 done
 
+echo "--- 8c. DOMAIN survives a hand-edited line"
+# Expect [x.example] eight times, then [x.example #keep] twice, then [] twice.
+# A Windows line ending, spaces after the value and a comment after it all come
+# off. A # inside quotes is part of the value, and so is all the rest there.
+for line in 'DOMAIN=x.example\r' 'DOMAIN="x.example"\r' 'DOMAIN=x.example   ' 'DOMAIN=x.example\t' \
+    'DOMAIN=x.example # prod' 'DOMAIN=x.example\t# prod\r' 'DOMAIN="x.example" # prod' "DOMAIN='x.example'  # prod" \
+    'DOMAIN="x.example #keep"' "DOMAIN='x.example #keep'\\r" 'DOMAIN= # none yet' 'DOMAIN=\r'; do
+    # The line is the printf format here, so \r and \t become the real bytes.
+    # shellcheck disable=SC2059
+    printf "$line\n" > "$WORK/domain/.env"
+    ( cd "$WORK/domain" && echo "[$(site_domain)]" )
+done
+
+echo "--- 8d. main refuses a missing or empty DOMAIN before anything changes"
+# Expect the "DOMAIN is not set" line and rc=1 three times, and never "docker
+# was called": the check comes before the registry login.
+for line in 'OTHER=1' 'DOMAIN=' 'DOMAIN=""'; do
+    printf '%s\n' "$line" > "$WORK/domain/.env"
+    (
+        docker() { echo "docker was called"; return 1; }
+        DEPLOY_DIR="$WORK/domain" IMAGE_TAG="$(printf 'a%.0s' $(seq 1 40))" GHCR_TOKEN=x GHCR_ACTOR=x main
+    ) 2>&1; echo "rc=$?"
+done
+
+echo "--- 8e. the SITE_CURL_OPTS notice does not print the options"
+# Expect rc=0, one notice line, and 0 lines with the option value. curl is
+# replaced so this case needs no running stack.
+out="$(
+    curl() { return 0; }
+    cd "$WORK/site" && SITE_CURL_OPTS="--header X-Probe:value-kept-out-of-the-log" wait_for_site 2>&1
+)"; echo "rc=$?"
+echo "notice lines: $(printf '%s\n' "$out" | grep -c '^Note: SITE_CURL_OPTS is set')"
+echo "lines with the option value: $(printf '%s\n' "$out" | grep -c -e 'value-kept-out-of-the-log' -e '--header')"
+
 echo "--- 9. site check on a healthy stack"
-# Expect "backend healthy", then rc=0 and a pass line for /api/health and /.
+# Expect "backend healthy", then the "Note: SITE_CURL_OPTS is set" line, a pass
+# line for /api/health and /, and rc=0.
 docker compose start mysql backend >/dev/null 2>&1
 ( HEALTH_TIMEOUT_SECONDS=240 wait_for_backend >/dev/null ) && echo "backend healthy"
 site_compose up -d --no-deps caddy >/dev/null 2>&1

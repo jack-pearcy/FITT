@@ -54,13 +54,30 @@ current_tag() {
 }
 
 # The domain Caddy serves. Unlike IMAGE_TAG, this line is written by hand, so
-# one pair of surrounding quotes is taken off the way Compose does; otherwise
-# curl would ask for a name Caddy does not serve and every deploy would fail.
+# it is read the way Compose reads it: without surrounding quotes, blanks, a
+# Windows line ending or a comment after the value. Otherwise curl would ask
+# for a name Caddy does not serve and every deploy would fail.
 site_domain() {
-    local value
-    value="$(sed -n 's/^DOMAIN=//p' .env | head -n 1)"
-    value="${value%\"}"; value="${value#\"}"
-    value="${value%\'}"; value="${value#\'}"
+    local raw value
+    raw="$(sed -n 's/^DOMAIN=//p' .env | head -n 1)"
+    # Leading blanks go first, so a quoted value is seen as one.
+    value="${raw#"${raw%%[![:space:]]*}"}"
+    case "$value" in
+        # A quoted value ends at its closing quote. A # inside the quotes is
+        # part of it, and a comment or a Windows line ending after them is not.
+        \"*\"*) value="${value#\"}"; value="${value%%\"*}" ;;
+        \'*\'*) value="${value#\'}"; value="${value%%\'*}" ;;
+        *)
+            # An unquoted value ends where a comment starts, which is a # with
+            # a blank before it. Blanks around it go too, and they include the
+            # \r that a file saved on Windows leaves at the end of the line.
+            value="${raw%%[[:space:]]#*}"
+            value="${value#"${value%%[![:space:]]*}"}"
+            value="${value%"${value##*[![:space:]]}"}"
+            value="${value%\"}"; value="${value#\"}"
+            value="${value%\'}"; value="${value#\'}"
+            ;;
+    esac
     printf '%s\n' "$value"
 }
 
@@ -192,9 +209,10 @@ wait_for_site() {
     fi
     local -a extra=()
     if [[ -n "$SITE_CURL_OPTS" ]]; then
-        # Not secret, and a value left in a login shell would quietly turn off
-        # the certificate check, so say so in the job log.
-        echo "Note: SITE_CURL_OPTS is set for the site check: $SITE_CURL_OPTS" >&2
+        # A value left in a login shell would quietly turn off the certificate
+        # check, so say so in the job log. The value itself stays out of the
+        # log, because it could one day hold a header or a password.
+        echo "Note: SITE_CURL_OPTS is set for the site check." >&2
     fi
     read -r -a extra <<< "$SITE_CURL_OPTS"
     local start=$SECONDS failed path left
