@@ -66,6 +66,9 @@ public class TotpCredentialEntity {
     }
 
     // Setup was started again before it was finished: a new secret replaces the old.
+    // Clearing the count and the lock here is safe only because the one caller
+    // checks the password first, and a wrong password is counted towards the
+    // sign-in lock. A code guesser without the password cannot reach this.
     public void restart(byte[] newSecretEncrypted, Instant now) {
         this.secretEncrypted = newSecretEncrypted;
         this.lastUsedStep = 0;

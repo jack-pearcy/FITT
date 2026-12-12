@@ -7,9 +7,12 @@ import com.fitt.identity.service.IdentityAuthService;
 import com.fitt.identity.service.Totp;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -46,6 +49,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@ExtendWith(OutputCaptureExtension.class)
 class MfaFlowTest {
 
     @TestConfiguration
@@ -479,6 +483,56 @@ class MfaFlowTest {
         confirm(account, wrongCode(secret)).andExpect(status().isTooManyRequests());
         confirm(account, nextCode(secret)).andExpect(status().isTooManyRequests());
         mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(false));
+    }
+
+    // The ceiling holds on the confirm route too. Without it a stolen access
+    // token could go on guessing at five tries a day against a setup left
+    // unfinished, for as long as it liked.
+    @Test
+    void confirm_pastFiftyWrongCodes_aCorrectCodeAnswers429WithTheLongestWait() throws Exception {
+        Account account = register();
+        byte[] secret = secretFrom(setup(account, account.password()));
+        for (int round = 0; round < 10; round++) {
+            for (int i = 0; i < 5; i++) {
+                confirm(account, wrongCode(secret)).andExpect(status().isBadRequest());
+            }
+            clock.advance(Duration.ofHours(24));
+        }
+
+        confirm(account, currentCode(secret))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", String.valueOf(Duration.ofHours(24).toSeconds())));
+        // A wrong code gets the same answer and is not counted.
+        confirm(account, wrongCode(secret))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", String.valueOf(Duration.ofHours(24).toSeconds())));
+        assertThat(jdbc.queryForObject("select failed_attempts from user_totp where user_id = ?",
+                Integer.class, account.id())).isEqualTo(50);
+        mfaStatus(account).andExpect(jsonPath("$.totpEnabled").value(false));
+
+        // The owner is not shut out: starting setup again takes the password and
+        // makes a new secret, and the count starts over with it.
+        byte[] fresh = secretFrom(setup(account, account.password()));
+        confirm(account, nextCode(fresh)).andExpect(status().isOk());
+    }
+
+    @Test
+    void confirm_theWrongCodeThatStartsALock_isLoggedWithoutTheCode(CapturedOutput output) throws Exception {
+        Account account = register();
+        byte[] secret = secretFrom(setup(account, account.password()));
+        String wrong = wrongCode(secret);
+        String warning = "Two-step setup locked for user " + account.id() + " after repeated wrong codes";
+
+        for (int i = 0; i < 4; i++) {
+            confirm(account, wrong).andExpect(status().isBadRequest());
+        }
+        assertThat(output.getAll()).doesNotContain(warning);
+
+        confirm(account, wrong).andExpect(status().isBadRequest());
+
+        assertThat(output.getAll()).contains(warning)
+                .doesNotContain(wrong)
+                .doesNotContain(account.email());
     }
 
     // Misses before a right confirm must not carry over into sign-in, where

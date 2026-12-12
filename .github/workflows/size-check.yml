@@ -1,0 +1,37 @@
+# Keeps the files every Claude Code session loads small: each CLAUDE.md under
+# 200 lines and ROADMAP.md under 30 KB. The rules live in
+# .github/scripts/check-startup-sizes.sh, which also runs locally.
+#
+# Kept out of ci.yml on purpose: it reads text files only, needs no build, and
+# a separate file keeps it clear of other open changes to ci.yml.
+name: Size check
+
+# Quoted so YAML does not read the bare word on as a boolean.
+"on":
+  pull_request:
+  push:
+    branches: [main]
+
+# Reading the files is all the check needs.
+permissions:
+  contents: read
+
+# A newer push to the same PR replaces the older check. Runs on main are never
+# cancelled, the same as ci.yml.
+concurrency:
+  group: size-check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  startup-sizes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Pinned to a commit SHA, the same rule as ci.yml: a tag can be moved.
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+
+      - name: Check the startup file sizes
+        run: bash .github/scripts/check-startup-sizes.sh
