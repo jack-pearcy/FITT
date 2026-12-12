@@ -207,8 +207,8 @@ public final class AppModel {
             fieldErrors = ["password": "Enter your password"]
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var deleted = false
         // A deletion that lands after sign-out must not end the next user's session.
         let stillCurrent = await load { userId in
@@ -242,8 +242,8 @@ public final class AppModel {
             fieldErrors = problems
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var issued: SessionTokens?
         // A new pair that lands after sign-out belongs to an ended session: storing
         // it would bring that account back at the next launch.
@@ -251,7 +251,16 @@ public final class AppModel {
             issued = try await self.backend.changePassword(
                 PasswordChange(currentPassword: current, newPassword: new), userId: userId)
         }
-        guard stillCurrent, let issued else { return false }
+        guard stillCurrent else {
+            // The dropped pair would stay good on the server until it expires.
+            // No device holds it, so the server is told to end it, as at sign
+            // out. Best effort: offline, it expires unused.
+            if let refreshToken = issued?.refreshToken {
+                try? await backend.logout(refreshToken: refreshToken)
+            }
+            return false
+        }
+        guard let issued else { return false }
         do {
             try tokenStore.save(issued)
         } catch {
@@ -295,6 +304,18 @@ public final class AppModel {
     /// before it waits, so an answer for an earlier session is known as stale.
     @ObservationIgnored private var sessionEpoch = 0
 
+    /// Marks work as under way and returns the session it belongs to.
+    private func startWorking() -> Int {
+        isWorking = true
+        return sessionEpoch
+    }
+
+    /// Ends work that `startWorking` began. A call from a session that has
+    /// ended leaves the flag alone: it belongs to the next session by then.
+    private func stopWorking(_ session: Int) {
+        if session == sessionEpoch { isWorking = false }
+    }
+
     /// Forgets the session on this device and shows the sign-in screen.
     /// Returns false when the Keychain could not delete the stored session.
     /// With `onlyIfForgotten`, nothing else changes then either, so the user
@@ -310,6 +331,9 @@ public final class AppModel {
         }
         if onlyIfForgotten, !forgotten { return false }
         sessionEpoch += 1
+        // Work still under way belongs to the session that just ended. Its
+        // call no longer resets the flag, so it is reset here.
+        isWorking = false
         drafts?.removeAll()
         pendingActionIds = [:]
         startClientIds = [:]
@@ -338,8 +362,8 @@ public final class AppModel {
     public func refreshOnboarding() async {
         guard case .signedIn(let userId) = phase else { return }
         clearErrors()
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         await loadOnboardingStatus(userId: userId)
     }
 
@@ -353,8 +377,11 @@ public final class AppModel {
             fieldErrors = error.fields
             return
         }
+        let session = sessionEpoch
         await save(userId: userId) {
             try await self.backend.saveBiometrics(biometrics, userId: userId)
+            // Dropped after a sign-out: the units belong to the account that saved them.
+            guard session == self.sessionEpoch else { return }
             self.units = biometrics.unitsPreference
         }
     }
@@ -380,11 +407,14 @@ public final class AppModel {
         guard case .signedIn(let userId) = phase else { return }
         let session = sessionEpoch
         do {
-            maintenanceCalories = try await backend.maintenanceCalories(userId: userId)
+            let calories = try await backend.maintenanceCalories(userId: userId)
+            // The answer is dropped if the session ended while it was on its way.
+            guard session == sessionEpoch else { return }
+            maintenanceCalories = calories
         } catch let error as BackendError {
             show(error, duringSignIn: false, session: session)
         } catch {
-            errorMessage = "Something went wrong. Try again."
+            if session == sessionEpoch { errorMessage = "Something went wrong. Try again." }
         }
     }
 
@@ -416,8 +446,8 @@ public final class AppModel {
     /// A change the server did not take leaves the units as they were.
     public func setUnits(_ chosen: UnitsPreference) async {
         guard case .signedIn = phase, !isWorking, chosen != units else { return }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         await load { userId in
             try await self.backend.setUnits(chosen, userId: userId)
             // Dropped after a sign-out, as in `loadBiometrics`.
@@ -441,8 +471,8 @@ public final class AppModel {
             fieldErrors = error.fields
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var saved = false
         await load { userId in
             try await self.backend.saveBiometrics(changed, userId: userId)
@@ -479,10 +509,11 @@ public final class AppModel {
     /// the server deactivates the old plan and changes what comes next.
     public func activatePlan(_ planId: Int64) async {
         guard case .signedIn = phase else { return }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         await load { userId in _ = try await self.backend.activatePlan(planId, userId: userId) }
-        guard errorMessage == nil else { return }
+        // After a sign-out the reloads would be the next user's, and nobody asked for them.
+        guard epoch == sessionEpoch, errorMessage == nil else { return }
         await loadPlans()
         await loadNextLift()
     }
@@ -501,14 +532,15 @@ public final class AppModel {
             return false
         }
 
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var saved = false
         await load { userId in
             try await self.backend.updatePlan(request, planId: planId, userId: userId)
             saved = true
         }
-        guard saved else { return false }
+        // After a sign-out the draft key would be the next user's.
+        guard saved, epoch == sessionEpoch else { return false }
         discardPlanDraft(editing: planId)
         await loadPlans()
         await loadNextLift()
@@ -520,14 +552,14 @@ public final class AppModel {
     public func deletePlan(_ planId: Int64) async -> Bool {
         guard case .signedIn = phase else { return false }
         clearErrors()
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var deleted = false
         await load { userId in
             try await self.backend.deletePlan(planId, userId: userId)
             deleted = true
         }
-        guard deleted else { return false }
+        guard deleted, epoch == sessionEpoch else { return false }
         await loadPlans()
         await loadNextLift()
         return true
@@ -555,15 +587,15 @@ public final class AppModel {
             return nil
         }
 
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var created: Exercise?
         await load { userId in
             created = try await self.backend.createExercise(request, userId: userId)
         }
-        if let created {
-            exercises?.append(created)
-        }
+        // An exercise that lands after sign-out is not added to the next user's library.
+        guard let created, epoch == sessionEpoch else { return nil }
+        exercises?.append(created)
         return created
     }
 
@@ -571,8 +603,9 @@ public final class AppModel {
     /// server refuses one that a plan or a logged workout uses, and its
     /// sentence saying so becomes the error message.
     public func deleteExercise(_ exerciseId: Int64) async {
-        await load { userId in
+        await load { userId, current in
             try await self.backend.deleteExercise(exerciseId, userId: userId)
+            guard current() else { return }
             self.exercises?.removeAll { $0.id == exerciseId }
         }
     }
@@ -591,25 +624,29 @@ public final class AppModel {
             return false
         }
 
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var created: WorkoutPlan?
-        await load { userId in
+        await load { userId, current in
             let plan = try await self.backend.createPlan(request, userId: userId)
             created = plan
+            // After a sign-out nothing more is sent for the old user.
+            guard current() else { return }
             let others = try await self.backend.workoutPlans(userId: userId)
+            guard current() else { return }
             if !others.contains(where: \.active) {
                 _ = try await self.backend.activatePlan(plan.id, userId: userId)
             }
         }
-        guard created != nil else { return false }
+        // After a sign-out the draft key would be the next user's.
+        guard created != nil, epoch == sessionEpoch else { return false }
         discardPlanDraft(editing: nil)
         // The plan exists even if activating it failed, so the lists are
         // reloaded either way and the form closes.
         let activationProblem = errorMessage
         await loadPlans()
         await loadNextLift()
-        errorMessage = errorMessage ?? activationProblem
+        if epoch == sessionEpoch { errorMessage = errorMessage ?? activationProblem }
         return true
     }
 
@@ -636,14 +673,14 @@ public final class AppModel {
             fieldErrors = error.fields
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var saved = false
         await load { userId in
             try await self.backend.saveGoals(changed, userId: userId)
             saved = true
         }
-        guard saved else { return false }
+        guard saved, epoch == sessionEpoch else { return false }
         await loadGoals()
         return true
     }
@@ -675,25 +712,26 @@ public final class AppModel {
             fieldErrors = error.fields
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var saved = false
         await load { userId in
             _ = try await self.backend.logBodyWeight(entry, userId: userId)
             saved = true
         }
-        guard saved else { return false }
+        guard saved, epoch == sessionEpoch else { return false }
         await loadWeightLog()
         return true
     }
 
     public func deleteWeight(_ entryId: Int64) async {
+        let session = sessionEpoch
         var deleted = false
         await load { userId in
             try await self.backend.deleteBodyWeight(entryId, userId: userId)
             deleted = true
         }
-        guard deleted else { return }
+        guard deleted, session == sessionEpoch else { return }
         await loadWeightLog()
     }
 
@@ -748,14 +786,14 @@ public final class AppModel {
     /// server works it out from the finished sessions.
     public func deleteFromHistory(_ sessionId: Int64) async -> Bool {
         guard case .signedIn = phase, !isWorking else { return false }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var deleted = false
         await load { userId in
             try await self.backend.deleteSession(sessionId, userId: userId)
             deleted = true
         }
-        guard deleted else { return false }
+        guard deleted, epoch == sessionEpoch else { return false }
         history?.removeAll { $0.id == sessionId }
         // Suggestions are worked out from the finished sessions.
         suggestions = [:]
@@ -777,11 +815,13 @@ public final class AppModel {
             fieldErrors = error.fields
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var saved = false
-        await load { userId in
+        await load { userId, current in
             let updated = try await self.backend.updateSet(set, setId: setId, entryId: entryId, sessionId: sessionId, userId: userId)
+            // An edit that lands after sign-out stays out of the next user's history.
+            guard current() else { return }
             self.store(updated)
             saved = true
         }
@@ -802,15 +842,17 @@ public final class AppModel {
             fieldErrors = error.fields
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var saved = false
-        await load { userId in
+        await load { userId, current in
             let updated = try await self.backend.updateSession(edit, sessionId: sessionId, userId: userId)
+            // As in `editSet`.
+            guard current() else { return }
             self.store(updated)
             saved = true
         }
-        guard saved else { return false }
+        guard saved, epoch == sessionEpoch else { return false }
         suggestions = [:]
         // A moved finish can change the last day trained and whether today counts.
         await loadNextLift()
@@ -841,12 +883,15 @@ public final class AppModel {
     /// server stored. Suggestions made by the old model are dropped.
     public func setProgressionModel(_ model: ProgressionModel) async {
         guard case .signedIn = phase, !isWorking else { return }
-        isWorking = true
-        defer { isWorking = false }
-        await load { userId in
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
+        await load { userId, current in
             try await self.backend.setProgressionModel(model, userId: userId)
+            guard current() else { return }
             self.suggestions = [:]
-            self.progressionModel = try await self.backend.progressionModel(userId: userId)
+            let stored = try await self.backend.progressionModel(userId: userId)
+            guard current() else { return }
+            self.progressionModel = stored
         }
     }
 
@@ -886,10 +931,12 @@ public final class AppModel {
             day = days[dayIndex]
         }
         let startKey = "start:\(next.planId.map(String.init) ?? "-"):\(dayIndex.map(String.init) ?? "-")"
+        let epoch = sessionEpoch
         await begin(NewWorkoutSession(startedAt: now(), planId: next.planId, planDayIndex: dayIndex, clientId: actionId(startKey)),
                     startKey: startKey, exercises: day.orderedExercises)
         // Only a pick that started a workout is kept: a resumed one trains its own day.
-        if dayIndex != nil, activeSession != nil, !resumedLastStart { pickedTrainingDay = day }
+        // After a sign-out the open workout, if any, is the next user's.
+        if dayIndex != nil, epoch == sessionEpoch, activeSession != nil, !resumedLastStart { pickedTrainingDay = day }
     }
 
     /// Starts a workout with no plan behind it. The user adds exercises from the
@@ -956,7 +1003,7 @@ public final class AppModel {
         resumedLastStart = false
         // A message under the day picker belongs to the last attempt.
         fieldErrors = [:]
-        isWorking = true
+        let epoch = startWorking()
         var resumed: WorkoutSession?
         await load { userId, current in
             let open: WorkoutSession?
@@ -998,6 +1045,8 @@ public final class AppModel {
                 self.activeSession = session
             }
         }
+        // A start from a session that has ended leaves the next one alone.
+        guard epoch == sessionEpoch else { return }
         isWorking = false
         if let resumed {
             resumedLastStart = true
@@ -1037,8 +1086,8 @@ public final class AppModel {
     /// it. The plan is not changed: this is for today only.
     public func addExercise(_ exercise: Exercise) async {
         guard let session = activeSession, !isWorking else { return }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         await load { userId, current in
             let entryKey = "entry:\(session.id):\(exercise.id)"
             let updated = try await self.backend.addEntry(
@@ -1054,8 +1103,8 @@ public final class AppModel {
     /// sets logged for it too.
     public func removeExercise(entryId: Int64) async {
         guard let session = activeSession, !isWorking else { return }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         await load { userId, current in
             let updated = try await self.backend.removeEntry(entryId, sessionId: session.id, userId: userId)
             guard current() else { return }
@@ -1076,13 +1125,12 @@ public final class AppModel {
             fieldErrors = Self.keyed(error.fields, entryId: entryId)
             return false
         }
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var saved = false
         // The same set tapped again after a failure is the same write.
         let setKey = "set:\(session.id):\(entryId):\(set.reps):\(set.weight.map { "\($0)" } ?? "-"):\(set.rpe.map { "\($0)" } ?? "-")"
         let stamped = set.stamped(clientId: actionId(setKey), performedAt: tappedAt)
-        let epoch = sessionEpoch
         await load { userId, current in
             let updated = try await self.backend.logSet(stamped, entryId: entryId, sessionId: session.id, userId: userId)
             // Saved only for the session still on this device, so a set that
@@ -1187,13 +1235,15 @@ public final class AppModel {
     public func finishWorkout() async {
         guard let session = activeSession, !isWorking else { return }
         let finish = FinishSession(clientId: startClientIds[session.id], finishedAt: now())
-        isWorking = true
-        defer { isWorking = false }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
         var finished: WorkoutSession?
         await load { userId in
             finished = try await self.backend.finishSession(session.id, finish: finish, userId: userId)
         }
-        guard let finished else { return }
+        // A finish that lands after sign-out must not end the next user's
+        // workout or join their history.
+        guard let finished, epoch == sessionEpoch else { return }
         startClientIds[finished.id] = nil
         activeSession = nil
         // The next suggestion depends on the workout that was just finished.
@@ -1209,10 +1259,11 @@ public final class AppModel {
     /// Deletes the workout in progress and everything logged in it.
     public func discardWorkout() async {
         guard let session = activeSession, !isWorking else { return }
-        isWorking = true
-        defer { isWorking = false }
-        await load { userId in
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
+        await load { userId, current in
             try await self.backend.deleteSession(session.id, userId: userId)
+            guard current() else { return }
             self.activeSession = nil
         }
     }
@@ -1263,13 +1314,15 @@ public final class AppModel {
 
     private func authenticate(_ request: () async throws -> SessionTokens) async {
         clearErrors()
-        isWorking = true
-        defer { isWorking = false }
+        var epoch = startWorking()
+        defer { stopWorking(epoch) }
         do {
             let tokens = try await request()
             let claims = try TokenClaims(token: tokens.accessToken)
             try tokenStore.save(tokens)
             sessionEpoch += 1
+            // The session this call began is the one its work belongs to now.
+            epoch = sessionEpoch
             phase = .signedIn(userId: claims.userId)
             await loadOnboardingStatus(userId: claims.userId)
         } catch let error as BackendError {
@@ -1286,18 +1339,20 @@ public final class AppModel {
     /// Runs one onboarding write, then reads the status back so the server
     /// decides which step comes next.
     private func save(userId: Int64, _ write: () async throws -> Void) async {
-        let session = sessionEpoch
-        isWorking = true
-        defer { isWorking = false }
+        let session = startWorking()
+        defer { stopWorking(session) }
         do {
             try await write()
         } catch let error as BackendError {
             show(error, duringSignIn: false, session: session)
             return
         } catch {
-            errorMessage = "Something went wrong. Try again."
+            if session == sessionEpoch { errorMessage = "Something went wrong. Try again." }
             return
         }
+        // After a sign-out the status read would be for the old user and
+        // would land in the next session.
+        guard session == sessionEpoch else { return }
         await loadOnboardingStatus(userId: userId)
     }
 
@@ -1305,6 +1360,8 @@ public final class AppModel {
         let session = sessionEpoch
         do {
             let status = try await backend.onboardingStatus(userId: userId)
+            // The answer is dropped if the session ended while it was on its way.
+            guard session == sessionEpoch else { return }
             onboarding = status
             if let saved = status.unitsPreference {
                 units = saved
@@ -1312,7 +1369,7 @@ public final class AppModel {
         } catch let error as BackendError {
             show(error, duringSignIn: false, session: session)
         } catch {
-            errorMessage = "Something went wrong. Try again."
+            if session == sessionEpoch { errorMessage = "Something went wrong. Try again." }
         }
     }
 
