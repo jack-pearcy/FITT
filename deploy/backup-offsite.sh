@@ -67,7 +67,9 @@
 #
 # The hook's own output is thrown away, because the command may hold an address
 # that should stay out of the log. Only its exit code is logged. A hook that
-# fails does not change this script's exit code. With BACKUP_NOTIFY_CMD unset, a
+# fails does not change this script's exit code. The script does not time the
+# hook, so give the command its own time limit (curl --max-time, for one): a
+# hook that hangs holds the cron job open. With BACKUP_NOTIFY_CMD unset, a
 # failure is written to the log and nobody is told.
 #
 # KEEP THE CRYPT PASSWORD SOMEWHERE THAT IS NOT THIS SERVER. It lives in the
@@ -109,7 +111,7 @@ notify_on_failure() {
     message="FITT nightly off-server backup failed at $now with exit code $rc. See backups/nightly.log on the server."
     # The message is passed as an argument, not pasted into the command line, so
     # nothing in it is read as shell code. The command itself is never printed.
-    bash -c "$BACKUP_NOTIFY_CMD \"\$1\"" backup-notify "$message" >/dev/null 2>&1
+    bash -c "$BACKUP_NOTIFY_CMD \"\$1\"" backup-notify "$message" </dev/null >/dev/null 2>&1
     hook_rc=$?
     if [[ "$hook_rc" -eq 0 ]]; then
         echo "The notice hook ran." >&2
