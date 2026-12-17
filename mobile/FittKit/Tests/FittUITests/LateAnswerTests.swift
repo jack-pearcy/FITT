@@ -229,6 +229,11 @@ struct LateAnswerTests {
         await model.addExercise(squat)
     }
 
+    nonisolated private static let removeExercise = LateCall(
+        name: "removeExercise", held: "DELETE /api/users/7/workout-sessions/13/entries/30",
+        body: session(id: 13, owner: 7, finished: false, sets: "")
+    ) { await $0.removeExercise(entryId: 30) }
+
     nonisolated private static let finishWorkout = LateCall(
         name: "finishWorkout", held: "POST /api/users/7/workout-sessions/13/finish",
         body: session(id: 13, owner: 7, finished: true)
@@ -320,6 +325,37 @@ struct LateAnswerTests {
         ) { await $0.refreshOnboarding() },
     ]
 
+    /// Calls that had a check of their own, with no test that failed without it.
+    /// Each answer is user 7's data, which differs from what user 8 loaded.
+    nonisolated static let guarded: [LateCall] = [
+        LateCall(
+            name: "deleteSet", held: "DELETE /api/users/7/workout-sessions/13/entries/30/sets/101",
+            body: session(id: 13, owner: 7, finished: false, sets: "")
+        ) { await $0.deleteSet(101, entryId: 30) },
+        LateCall(
+            name: "saveNotes", held: "PUT /api/users/7/workout-sessions/13/notes",
+            body: session(id: 13, owner: 7, finished: false, notes: #""Mine""#, sets: "")
+        ) { _ = await $0.saveNotes("Mine") },
+        addExercise,
+        removeExercise,
+        LateCall(name: "loadNextLift", held: "GET /api/users/7/next-lift", body: nextLiftWithDay) {
+            await $0.loadNextLift()
+        },
+        LateCall(name: "loadPlans", held: "GET /api/users/7/workout-plans", body: "[\(twoDayPlan)]") {
+            await $0.loadPlans()
+        },
+        LateCall(
+            name: "loadGoals", held: "GET /api/users/7/identity/goals", body: goals(direction: "CUT", calories: 2000)
+        ) { await $0.loadGoals() },
+        // The average is the second of the two requests, so nothing follows the held one.
+        LateCall(
+            name: "loadWeightLog", held: "GET /api/users/7/measurements/weight/average", body: #"{"average":80.0}"#
+        ) { await $0.loadWeightLog() },
+        LateCall(
+            name: "loadProgressionModel", held: "GET /api/users/7/progression/preference", body: #""DOUBLE_PROGRESSION""#
+        ) { await $0.loadProgressionModel() },
+    ]
+
     /// Calls that set `isWorking` and reset it when they end.
     nonisolated static let working: [LateCall] = [
         LateCall(
@@ -330,10 +366,7 @@ struct LateAnswerTests {
             body: session(id: 13, owner: 7, finished: false)
         ) { _ = await $0.logSet(SetDraft(weight: "100", reps: "8"), entryId: 30) },
         addExercise,
-        LateCall(
-            name: "removeExercise", held: "DELETE /api/users/7/workout-sessions/13/entries/30",
-            body: session(id: 13, owner: 7, finished: false, sets: "")
-        ) { await $0.removeExercise(entryId: 30) },
+        removeExercise,
         finishWorkout,
         createExercise,
     ]
@@ -357,6 +390,38 @@ struct LateAnswerTests {
         #expect(before?.history?.map(\.id) == [12])
         #expect(before?.activeSession?.id == 13)
         // Nothing user 8 sees has changed.
+        #expect(ModelState(model) == before)
+        // The old call sends nothing more, for either user.
+        #expect(server.requests.dropFirst(notes.requests).map { "\($0.method) \($0.path)" } == [])
+    }
+
+    @Test("an answer for the old account does not replace what the next user loaded", arguments: guarded)
+    func lateAnswerLeavesLoadedDataAlone(_ late: LateCall) async {
+        let notes = HeldNotes()
+
+        let (model, server) = await run(late) { model, server in
+            // User 7's answer is held while user 8 signs in and loads every list.
+            await Self.switchUser(model)
+            await Self.loadEverything(model)
+            notes.state = ModelState(model)
+            notes.requests = server.requests.count
+        }
+
+        let before = notes.state
+        #expect(before?.phase == .signedIn(userId: 8))
+        // The held call was made, so its answer did arrive late.
+        #expect(server.requests.contains { "\($0.method) \($0.path)" == late.held })
+        // Each property a held call writes still holds user 8's data.
+        #expect(model.activeSession?.id == 13)
+        #expect(model.activeSession?.notes == "Theirs")
+        #expect(model.nextLift?.planId == 9)
+        #expect(model.plans?.map(\.id) == [9])
+        #expect(model.goals?.goalDirection == .bulk)
+        #expect(model.goals?.calorieGoal == 3000)
+        #expect(model.weightEntries?.map(\.weight) == [90])
+        #expect(model.weightAverage == 90)
+        #expect(model.progressionModel == .rpeAutoregulation)
+        // Nothing else user 8 sees has changed.
         #expect(ModelState(model) == before)
         // The old call sends nothing more, for either user.
         #expect(server.requests.dropFirst(notes.requests).map { "\($0.method) \($0.path)" } == [])
