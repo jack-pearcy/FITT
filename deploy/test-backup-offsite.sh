@@ -122,4 +122,93 @@ echo "--- 9. the log of the full run shows names only"
 if grep -qi "password\|CREATE TABLE\|INSERT INTO" "$WORK/run.log"; then fail "the log holds contents or a secret"; else ok "the log holds no contents and no secret"; fi
 cat "$WORK/run.log"
 
+# Cases 10 to 13 use a stand-in rclone and a stand-in docker, so the upload can
+# be made to fail on demand. They keep their own dump folder.
+STUB="$WORK/stub"
+mkdir -p "$STUB/bin" "$STUB/backups"
+cat > "$STUB/bin/rclone" <<'EOF'
+#!/usr/bin/env bash
+# Stand-in rclone: one crypt remote named "sealed", and a text file as the
+# list of what it holds. STUB_UPLOAD=fail refuses every upload.
+case "$1" in
+    listremotes) echo "sealed: crypt" ;;
+    copyto)
+        [ "${STUB_UPLOAD:-ok}" = "fail" ] && exit 1
+        basename "$3" >> "$STUB/remote.list" ;;
+    lsf) cat "$STUB/remote.list" 2>/dev/null ;;
+esac
+exit 0
+EOF
+cat > "$STUB/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+# Stand-in docker: a running database container whose dump is two lines.
+case "$*" in
+    *"ps --all --quiet mysql"*) echo "stub-container" ;;
+    inspect*) echo "true" ;;
+    *"exec -T mysql"*) printf -- '-- stand-in dump\n-- Dump completed on 2026-01-01\n' ;;
+esac
+exit 0
+EOF
+# The notice hooks write one line per call, so a count of lines is a count of calls.
+cat > "$STUB/bin/notice" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB/notices"
+EOF
+cat > "$STUB/bin/notice-broken" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB/notices"
+exit 7
+EOF
+chmod +x "$STUB/bin/"*
+export STUB
+STAMP="$STUB/backups/offsite-last-success"
+notice_count() { if [ -f "$STUB/notices" ]; then wc -l < "$STUB/notices" | tr -d ' '; else echo 0; fi; }
+# Runs the script against the stand-ins. Arguments are extra settings for the run.
+stub_run() {
+    env PATH="$STUB/bin:$PATH" BACKUP_DIR="$STUB/backups" BACKUP_REMOTE="sealed:nightly" "$@" \
+        bash deploy/backup-offsite.sh > "$STUB/run.log" 2>&1
+}
+
+echo "--- 10. a failed upload runs the notice hook once and writes no stamp"
+rm -f "$STUB/notices" "$STAMP"
+stub_run STUB_UPLOAD=fail BACKUP_NOTIFY_CMD="$STUB/bin/notice"
+expect_rc "the run fails" 1 $?
+[ "$(notice_count)" = "1" ] && ok "the hook ran exactly once" || fail "the hook ran $(notice_count) times"
+grep -q "failed" "$STUB/notices" 2>/dev/null && ok "the notice says the backup failed" || fail "the notice does not say the backup failed"
+grep -q "sealed\|$STUB" "$STUB/notices" 2>/dev/null && fail "the notice names the remote or a path" || ok "the notice names no remote and no path"
+[ -e "$STAMP" ] && fail "a stamp was written after a failed upload" || ok "no stamp was written"
+
+echo "--- 11. a failing hook does not change the exit code"
+rm -f "$STUB/notices"
+stub_run STUB_UPLOAD=fail BACKUP_NOTIFY_CMD="$STUB/bin/notice-broken"
+expect_rc "the failed upload still exits 1, not the hook's 7" 1 $?
+[ "$(notice_count)" = "1" ] && ok "the failing hook ran exactly once" || fail "the failing hook ran $(notice_count) times"
+rm -f "$STUB/notices"
+env PATH="$STUB/bin:$PATH" BACKUP_DIR="$STUB/backups" BACKUP_REMOTE="" BACKUP_NOTIFY_CMD="$STUB/bin/notice-broken" \
+    bash deploy/backup-offsite.sh >/dev/null 2>&1
+expect_rc "a usage error still exits 2, not the hook's 7" 2 $?
+[ "$(notice_count)" = "1" ] && ok "the hook ran once for the usage error" || fail "the hook ran $(notice_count) times for the usage error"
+
+echo "--- 12. a failure with no hook set says so in the log"
+rm -f "$STUB/notices"
+stub_run STUB_UPLOAD=fail BACKUP_NOTIFY_CMD=""
+expect_rc "the run fails" 1 $?
+grep -q "BACKUP_NOTIFY_CMD is not set" "$STUB/run.log" && ok "the log says no notice was sent" || fail "the log does not say that no notice was sent"
+
+echo "--- 13. a good run writes the time stamp and sends no notice"
+rm -f "$STUB/notices" "$STAMP"
+started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+stub_run BACKUP_NOTIFY_CMD="$STUB/bin/notice"
+expect_rc "the run succeeds" 0 $?
+stamp="$(cat "$STAMP" 2>/dev/null)"
+if printf '%s\n' "$stamp" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'; then
+    ok "the stamp holds a UTC time ($stamp)"
+    # Times in this form sort as text in the order they happened.
+    [ "$stamp" \< "$started" ] && fail "the stamp $stamp is older than the start of the case, $started" || ok "the stamp is not older than the start of the case"
+else
+    fail "no stamp, or not a UTC time: '$stamp'"
+fi
+ls "$STUB/backups"/offsite-last-success?* >/dev/null 2>&1 && fail "a half-written stamp was left behind" || ok "no half-written stamp was left behind"
+[ "$(notice_count)" = "0" ] && ok "the hook did not run" || fail "the hook ran $(notice_count) times on a good run"
+
 exit "$failed"
