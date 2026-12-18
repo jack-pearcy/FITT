@@ -25,13 +25,14 @@ RUN npm run build -- --configuration production
 # The stock caddy:2-alpine binary can lag behind fixes in its Go dependencies, and
 # CI fails on any fixable HIGH finding. xcaddy rebuilds the same Caddy 2.x with the
 # dependencies replaced:
-#   - golang.org/x/net 0.62.0 clears CVE-2026-78661.
+#   - golang.org/x/net 0.64.0 clears CVE-2026-78661, CVE-2026-97044 and
+#     CVE-2026-97047.
 #   - github.com/klauspost/compress 1.20.2 clears CVE-2026-116591 (zstd denial of
 #     service on crafted input).
 # Remove a --replace once caddy:2-alpine ships that version or newer.
 FROM caddy:2-builder AS caddy-build
 RUN xcaddy build \
-    --replace golang.org/x/net=golang.org/x/net@v0.62.0 \
+    --replace golang.org/x/net=golang.org/x/net@v0.64.0 \
     --replace github.com/klauspost/compress=github.com/klauspost/compress@v1.20.2
 
 # Stage 3: the runtime image. Stock Caddy image for its layout and entrypoint, with
