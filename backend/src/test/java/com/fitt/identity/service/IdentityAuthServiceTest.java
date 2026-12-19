@@ -50,6 +50,7 @@ class IdentityAuthServiceTest {
     @Mock private MfaService mfaService;
     @Mock private DeviceLinkService deviceLinkService;
     @Mock private LoginAttemptService loginAttempts;
+    @Mock private SessionEndService sessionEndService;
 
     private IdentityAuthService service;
 
@@ -59,7 +60,7 @@ class IdentityAuthServiceTest {
         props.setSecretValue("irrelevant-for-this-test-but-long-enough");
         service = new IdentityAuthService(
                 authenticationManager, jwtEncoder, props, userRepository, passwordEncoder, refreshTokenService,
-                mfaService, deviceLinkService, loginAttempts);
+                mfaService, deviceLinkService, loginAttempts, sessionEndService);
     }
 
     private void stubTokenEncoding() {
@@ -224,7 +225,7 @@ class IdentityAuthServiceTest {
         props.setTtlSeconds(3600);
         IdentityAuthService real = new IdentityAuthService(
                 authenticationManager, realEncoder, props, userRepository, passwordEncoder, refreshTokenService,
-                mfaService, deviceLinkService, loginAttempts);
+                mfaService, deviceLinkService, loginAttempts, sessionEndService);
 
         Authentication auth = org.mockito.Mockito.mock(Authentication.class);
         UserEntity user = new UserEntity("jack@example.com", "hash");

@@ -28,8 +28,14 @@ import java.util.UUID;
 // Rotation with reuse detection, the approach RFC 9700 section 4.14 gives for
 // public clients: each refresh retires the presented token and issues a new one
 // in the same family. A retired token presented again means the token was copied,
-// and the server cannot tell the thief from the owner, so the whole family is
-// revoked and the next refresh from either of them fails.
+// and the server cannot tell the thief from the owner. Whoever held the copy may
+// have used it to link a device, which is a login in a family of its own, so
+// ending one family is not enough: every session of the account ends, on every
+// device, and the owner signs in again.
+//
+// A token that was signed out is a different case. Logout retires the newest
+// token of a family and nothing replaces it, so that token coming back proves
+// no copy: it is refused, and the other devices stay signed in.
 //
 // One exception: an answer lost on a weak connection makes the phone present the
 // token it still holds. Within REPLAY_GRACE of its rotation, and only while its
@@ -50,18 +56,29 @@ public class RefreshTokenService {
 
     private final RefreshTokenRepository repository;
     private final JwtProperties jwtProperties;
+    private final SessionEndService sessionEndService;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
 
     @Autowired
-    public RefreshTokenService(RefreshTokenRepository repository, JwtProperties jwtProperties) {
-        this(repository, jwtProperties, Clock.systemUTC());
+    public RefreshTokenService(
+            RefreshTokenRepository repository,
+            JwtProperties jwtProperties,
+            SessionEndService sessionEndService
+    ) {
+        this(repository, jwtProperties, sessionEndService, Clock.systemUTC());
     }
 
     // Package-private so a test can drive time without sleeping.
-    RefreshTokenService(RefreshTokenRepository repository, JwtProperties jwtProperties, Clock clock) {
+    RefreshTokenService(
+            RefreshTokenRepository repository,
+            JwtProperties jwtProperties,
+            SessionEndService sessionEndService,
+            Clock clock
+    ) {
         this.repository = repository;
         this.jwtProperties = jwtProperties;
+        this.sessionEndService = sessionEndService;
         this.clock = clock;
     }
 
@@ -78,8 +95,10 @@ public class RefreshTokenService {
         return store(userId, UUID.randomUUID().toString(), now);
     }
 
-    // noRollbackFor matters: when a replay is detected the family is revoked and
-    // then the exception is thrown. A rollback would undo the revocation.
+    // noRollbackFor matters: when a replay is detected every session of the
+    // account is ended and then the exception is thrown. A rollback would undo
+    // all of it. SessionEndService joins this transaction, so its deletes and
+    // the new token version commit together with the refusal.
     @Transactional(noRollbackFor = InvalidRefreshTokenException.class)
     public Rotation rotate(String presentedToken) {
         Instant now = clock.instant();
@@ -98,9 +117,19 @@ public class RefreshTokenService {
                 log.info("Refresh token retried within the grace window for user {}", current.getOwnerUserId());
                 return new Rotation(current.getOwnerUserId(), next);
             }
-            int revoked = repository.revokeFamily(current.getFamilyId(), now);
-            log.warn("Refresh token replay for user {}, revoked {} live token(s) in the family",
-                    current.getOwnerUserId(), revoked);
+            if (!wasReplaced(current)) {
+                // The last token of a login that was signed out. Nothing was
+                // issued after it, so this is not a second use of a rotated
+                // token and no other session has to end.
+                throw new InvalidRefreshTokenException();
+            }
+            // The same reset a changed password or sign-in factor does: every
+            // refresh token of the account, this family included, any device
+            // link code and half-done sign-in, and the token version, so an
+            // access token the thief holds stops working now and not in an hour.
+            sessionEndService.endEverySession(current.getOwnerUserId());
+            log.warn("Refresh token replay for user {}, ended every session of the account",
+                    current.getOwnerUserId());
             throw new InvalidRefreshTokenException();
         }
         if (current.isExpiredAt(now)) {
@@ -114,7 +143,7 @@ public class RefreshTokenService {
 
     // Checks that the token is a live sign-in of this user, and changes nothing.
     // For a request that needs more proof than an access token but is not a
-    // refresh. A retired token is refused here without ending its family: that
+    // refresh. A retired token is refused here without ending any session: that
     // answer belongs to rotate, where a second use is what proves a copy.
     @Transactional(readOnly = true)
     public void requireLive(Long userId, String presentedToken) {
@@ -131,12 +160,6 @@ public class RefreshTokenService {
     public void revoke(String presentedToken) {
         repository.findByTokenHashForUpdate(hash(presentedToken))
                 .ifPresent(token -> repository.revokeFamily(token.getFamilyId(), clock.instant()));
-    }
-
-    // Ends every login of the user, on every device. For a password change.
-    @Transactional
-    public void endAllLogins(Long userId) {
-        repository.deleteAllForUser(userId);
     }
 
     // The live token that replaced this retired one, when the retry is the
@@ -156,6 +179,15 @@ public class RefreshTokenService {
             return Optional.empty();
         }
         return Optional.of(live.getFirst());
+    }
+
+    // A rotation or a quick retry retires a token and issues the next one in
+    // the family. A logout retires the newest token and issues nothing. So a
+    // retired token with a later token in its family was replaced, and its
+    // return is a second use. A logout that came after the replacement does not
+    // change that, which matters: a thief cannot hide a copy by signing out.
+    private boolean wasReplaced(RefreshTokenEntity retired) {
+        return repository.existsByFamilyIdAndIdGreaterThan(retired.getFamilyId(), retired.getId());
     }
 
     private String store(Long userId, String familyId, Instant now) {

@@ -17,8 +17,8 @@ public interface DeviceLinkCodeRepository extends JpaRepository<DeviceLinkCodeEn
     @Query("select c from DeviceLinkCodeEntity c where c.codeHash = :codeHash")
     Optional<DeviceLinkCodeEntity> findByCodeHashForUpdate(@Param("codeHash") String codeHash);
 
-    // A new code replaces the ones before it, and an account that is deleted or
-    // changes its password takes its codes with it.
+    // A new code replaces the ones before it, and an account that is deleted
+    // or has every session ended takes its codes with it.
     @Modifying
     @Query("delete from DeviceLinkCodeEntity c where c.userId = :userId")
     int deleteAllForUser(@Param("userId") Long userId);
