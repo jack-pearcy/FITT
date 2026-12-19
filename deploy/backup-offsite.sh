@@ -11,8 +11,10 @@
 #   2. dump the database, the same checked dump a deploy takes
 #   3. upload it
 #   4. confirm the upload is listed at the destination
+#   5. write the time of this good run to a stamp file
 #
-# A failure at any step stops the script with a non-zero exit.
+# A failure at any step stops the script with a non-zero exit, and runs the
+# notice hook described below.
 #
 # THIS SCRIPT NEVER DELETES ANYTHING OFF THE SERVER. Old copies expire through
 # rules on the storage itself, so the key this server holds can add copies but
@@ -41,7 +43,34 @@
 #                        # then a remote of type "crypt" that wraps it
 #   crontab -e           # then add this line (03:17 UTC every night):
 #
-#   17 3 * * * cd /opt/fitt && BACKUP_REMOTE=<crypt remote>:nightly bash backup-offsite.sh >> backups/nightly.log 2>&1
+#   17 3 * * * cd /opt/fitt && mkdir -p backups && BACKUP_REMOTE=<crypt remote>:nightly bash backup-offsite.sh >> backups/nightly.log 2>&1
+#
+# "mkdir -p backups" is there because the shell opens the log before the script
+# starts. Without the folder, the first run would fail with nothing written.
+#
+# THE STAMP FILE. After a run whose upload was confirmed, the script writes the
+# time, in UTC, as one line such as 2026-12-16T03:17:42Z, to
+#
+#   backups/offsite-last-success
+#
+# The file is replaced in one step, so a reader never sees half a line. A
+# failed run leaves it alone. A stamp older than about a day means the nightly
+# copy has stopped, whatever the reason, including cron not running at all.
+#
+# THE NOTICE HOOK. Set BACKUP_NOTIFY_CMD to a command line and the script runs
+# it once when a run fails, with a short message added as its last argument.
+# The message gives the time and the exit code and points at the log. It holds
+# no remote name, no file name and no value from any config. To set it, put a
+# line above the cron line in the crontab:
+#
+#   BACKUP_NOTIFY_CMD=/opt/fitt/notify.sh
+#
+# The hook's own output is thrown away, because the command may hold an address
+# that should stay out of the log. Only its exit code is logged. A hook that
+# fails does not change this script's exit code. The script does not time the
+# hook, so give the command its own time limit (curl --max-time, for one): a
+# hook that hangs holds the cron job open. With BACKUP_NOTIFY_CMD unset, a
+# failure is written to the log and nobody is told.
 #
 # KEEP THE CRYPT PASSWORD SOMEWHERE THAT IS NOT THIS SERVER. It lives in the
 # rclone config on this machine. If the server is lost and the password with
@@ -59,6 +88,44 @@
 # This prints file names and sizes, never file contents and never a value from
 # the rclone config or .env.
 set -euo pipefail
+
+# A command line to run once when a run fails. Empty means no notice is sent.
+BACKUP_NOTIFY_CMD="${BACKUP_NOTIFY_CMD:-}"
+
+# Runs as the script exits. After a failure it runs the notice hook once, then
+# exits with the code the failure gave, whatever the hook did.
+notify_on_failure() {
+    local rc=$?
+    trap - EXIT
+    set +e
+    if [[ "$rc" -eq 0 ]]; then
+        exit 0
+    fi
+    local now message hook_rc
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "Off-server copy FAILED at $now with exit code $rc." >&2
+    if [[ -z "$BACKUP_NOTIFY_CMD" ]]; then
+        echo "BACKUP_NOTIFY_CMD is not set, so no notice was sent." >&2
+        exit "$rc"
+    fi
+    message="FITT nightly off-server backup failed at $now with exit code $rc. See backups/nightly.log on the server."
+    # The message is passed as an argument, not pasted into the command line, so
+    # nothing in it is read as shell code. The command itself is never printed.
+    bash -c "$BACKUP_NOTIFY_CMD \"\$1\"" backup-notify "$message" </dev/null >/dev/null 2>&1
+    hook_rc=$?
+    if [[ "$hook_rc" -eq 0 ]]; then
+        echo "The notice hook ran." >&2
+    else
+        echo "The notice hook failed with exit code $hook_rc, so the notice may not have been sent." >&2
+    fi
+    exit "$rc"
+}
+
+# Set before anything else can fail, and only for a real run: a test that
+# loads the functions must not get this script's exit handling.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    trap notify_on_failure EXIT
+fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Loads backup_database and the settings it reads. deploy.sh only starts a
@@ -113,6 +180,15 @@ upload_dump() {
     fi
 }
 
+# Records the time of a run whose upload was confirmed. The line is written to
+# a second file first and then moved over the stamp, so the stamp is replaced
+# in one step and is never half written.
+write_success_stamp() {
+    local stamp="$BACKUP_DIR/offsite-last-success"
+    printf '%s\n' "$1" > "$stamp.partial"
+    mv -f "$stamp.partial" "$stamp"
+}
+
 offsite_main() {
     cd "$DEPLOY_DIR"
     require_encrypted_remote
@@ -129,7 +205,10 @@ offsite_main() {
     fi
 
     upload_dump "$file"
-    echo "Off-server copy done: $(basename "$file") at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    local now
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    write_success_stamp "$now"
+    echo "Off-server copy done: $(basename "$file") at $now"
 }
 
 # Lets a test load the functions without starting a backup.
