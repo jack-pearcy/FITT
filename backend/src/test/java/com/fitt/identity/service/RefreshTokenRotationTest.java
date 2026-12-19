@@ -10,8 +10,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 // Rotation against a real database and real transactions. The point of this
-// class is the one thing a mocked repository cannot show: that revoking a
-// family on a replay is committed even though the same call then throws.
+// class is the one thing a mocked repository cannot show: that ending the
+// sessions on a replay is committed even though the same call then throws.
 // No test-level transaction on purpose, so each service call commits by itself.
 @SpringBootTest
 @ActiveProfiles("test")
@@ -46,8 +46,10 @@ class RefreshTokenRotationTest {
         assertThatThrownBy(() -> service.rotate(third)).isInstanceOf(InvalidRefreshTokenException.class);
     }
 
+    // Whoever held the copy may have signed in a second device with it, so the
+    // other logins of the user cannot be trusted either.
     @Test
-    void aReplayInOneLoginLeavesAnotherLoginAlone() {
+    void aReplayInOneLoginEndsTheUsersOtherLoginsToo() {
         String phone = service.issue(103L);
         String laptop = service.issue(103L);
         String phoneNext = service.rotate(phone).refreshToken();
@@ -56,7 +58,30 @@ class RefreshTokenRotationTest {
         assertThatThrownBy(() -> service.rotate(phone)).isInstanceOf(InvalidRefreshTokenException.class);
         assertThatThrownBy(() -> service.rotate(phoneLatest)).isInstanceOf(InvalidRefreshTokenException.class);
 
-        assertThat(service.rotate(laptop).userId()).isEqualTo(103L);
+        assertThatThrownBy(() -> service.rotate(laptop)).isInstanceOf(InvalidRefreshTokenException.class);
+    }
+
+    @Test
+    void aReplayLeavesAnotherUsersLoginAlone() {
+        String phone = service.issue(109L);
+        String phoneNext = service.rotate(phone).refreshToken();
+        service.rotate(phoneNext);
+        String someoneElse = service.issue(110L);
+
+        assertThatThrownBy(() -> service.rotate(phone)).isInstanceOf(InvalidRefreshTokenException.class);
+
+        assertThat(service.rotate(someoneElse).userId()).isEqualTo(110L);
+    }
+
+    @Test
+    void aQuickRetryLeavesTheUsersOtherLoginAlone() {
+        String phone = service.issue(111L);
+        String laptop = service.issue(111L);
+        service.rotate(phone);
+
+        service.rotate(phone);
+
+        assertThat(service.rotate(laptop).userId()).isEqualTo(111L);
     }
 
     @Test
@@ -83,6 +108,34 @@ class RefreshTokenRotationTest {
         // columns, so a coarser timestamp precision would show here.
         assertThatThrownBy(() -> service.rotate(lost)).isInstanceOf(InvalidRefreshTokenException.class);
         assertThatThrownBy(() -> service.rotate(retried)).isInstanceOf(InvalidRefreshTokenException.class);
+    }
+
+    // The watch signs out and its token comes back, say from a request that was
+    // already on its way. That token was never replaced, so it proves no copy.
+    @Test
+    void aSignedOutTokenPresentedAgainLeavesTheUsersOtherLoginAlone() {
+        String watch = service.issue(112L);
+        String phone = service.issue(112L);
+        String watchNext = service.rotate(watch).refreshToken();
+
+        service.revoke(watchNext);
+
+        assertThatThrownBy(() -> service.rotate(watchNext)).isInstanceOf(InvalidRefreshTokenException.class);
+        assertThat(service.rotate(phone).userId()).isEqualTo(112L);
+    }
+
+    // A thief who refreshed a copied token cannot hide it by signing out: the
+    // owner's token was replaced before the logout, so its return is a replay.
+    @Test
+    void aReplayAfterTheLoginWasSignedOutStillEndsTheUsersOtherLogins() {
+        String owner = service.issue(113L);
+        String other = service.issue(113L);
+        String thief = service.rotate(owner).refreshToken();
+
+        service.revoke(thief);
+
+        assertThatThrownBy(() -> service.rotate(owner)).isInstanceOf(InvalidRefreshTokenException.class);
+        assertThatThrownBy(() -> service.rotate(other)).isInstanceOf(InvalidRefreshTokenException.class);
     }
 
     @Test

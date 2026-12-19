@@ -79,7 +79,8 @@ public class DeviceLinkService {
         return found.getUserId();
     }
 
-    // Account deletion and password change.
+    // Account deletion. A password change, a changed sign-in factor and a
+    // refresh token replay erase the codes through SessionEndService.
     @Transactional
     public void eraseAll(Long userId) {
         repository.deleteAllForUser(userId);
