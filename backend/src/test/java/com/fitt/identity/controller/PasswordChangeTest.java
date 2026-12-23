@@ -146,6 +146,22 @@ class PasswordChangeTest {
         assertThat(after.getLoginLockedUntil()).isEqualTo(locked.getLoginLockedUntil());
     }
 
+    // No real password is this long, so it is refused before the password check
+    // runs and does not count as a guess. One of 256 still reaches the check.
+    @Test
+    void anOversizedCurrentPassword_is400_andIsNotCountedAsAMiss() throws Exception {
+        Account account = register();
+        String next = newPassword();
+
+        change(account, account.id(), "x".repeat(257), next)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.currentPassword").value("Password is too long"));
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isZero();
+
+        change(account, account.id(), "x".repeat(256), next).andExpect(status().isBadRequest());
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(1);
+    }
+
     // A right current password clears the misses before it. The change also
     // saves the user row in the same transaction, which must not write back the
     // count it read before the misses were cleared.
