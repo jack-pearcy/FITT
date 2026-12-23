@@ -25,6 +25,7 @@ import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -287,6 +288,72 @@ class DeviceLinkFlowTest {
         redeem(code).andExpect(status().isUnauthorized());
     }
 
+    // A thief copies the phone's pair and refreshes it, which retires the token
+    // the phone still holds. With the pair that refresh returned, the thief links
+    // a device of their own: a login in a family of its own. When the phone next
+    // presents its retired token the copy shows. The server cannot tell which
+    // logins are the thief's, so all of them end, and so do the access tokens.
+    @Test
+    void aReplayedRefreshToken_endsTheLoginTheThiefLinked_andEveryAccessToken() throws Exception {
+        Account phone = register();
+
+        ResultActions copied = refresh(phone.tokens().refreshToken()).andExpect(status().isOk());
+        String thiefAccess = read(copied, "$.token");
+        String thiefRefresh = read(copied, "$.refreshToken");
+
+        ResultActions linked = redeem(codeFrom(requestCode(thiefAccess, phone.id(), thiefRefresh)
+                .andExpect(status().isOk()))).andExpect(status().isOk());
+        String linkedAccess = read(linked, "$.token");
+        String linkedRefresh = read(linked, "$.refreshToken");
+        String waitingCode = codeFrom(requestCode(thiefAccess, phone.id(), thiefRefresh)
+                .andExpect(status().isOk()));
+
+        // The thief refreshes once more. The phone's token now has a used
+        // successor, so its return is a replay and not the quick retry of a
+        // lost answer, however little time has passed. RefreshTokenService
+        // reads the system clock, which this test's clock does not move.
+        String thiefLatest = read(refresh(thiefRefresh).andExpect(status().isOk()), "$.refreshToken");
+
+        refresh(phone.tokens().refreshToken()).andExpect(status().isUnauthorized());
+
+        int linkedLogin = statusOf(refresh(linkedRefresh));
+        int thiefLogin = statusOf(refresh(thiefLatest));
+        int thiefAccessToken = statusOf(onboardingStatus(phone.id(), thiefAccess));
+        int linkedAccessToken = statusOf(onboardingStatus(phone.id(), linkedAccess));
+        int codeRowsLeft = codeRows(phone.id());
+        int codeThatWaited = statusOf(redeem(waitingCode));
+
+        assertSoftly(soft -> {
+            soft.assertThat(linkedLogin).as("refresh with the login the thief linked").isEqualTo(401);
+            soft.assertThat(thiefLogin).as("refresh with the thief's own latest token").isEqualTo(401);
+            soft.assertThat(thiefAccessToken).as("protected route with the thief's access token").isEqualTo(401);
+            soft.assertThat(linkedAccessToken).as("protected route with the linked access token").isEqualTo(401);
+            soft.assertThat(codeRowsLeft).as("device link codes left").isZero();
+            soft.assertThat(codeThatWaited).as("redeeming the code that was waiting").isEqualTo(401);
+        });
+    }
+
+    // The answer to a refresh is lost on a weak connection, and the phone
+    // presents the same token again at once. That is the owner, not a copy:
+    // the retry gets a pair and nothing else on the account is touched.
+    @Test
+    void aQuickRetryOfALostRefresh_endsNothing() throws Exception {
+        Account phone = register();
+        ResultActions linked = redeem(codeFor(phone)).andExpect(status().isOk());
+        String watchAccess = read(linked, "$.token");
+        String watchRefresh = read(linked, "$.refreshToken");
+        String waitingCode = codeFor(phone);
+
+        refresh(phone.tokens().refreshToken()).andExpect(status().isOk());
+        ResultActions retried = refresh(phone.tokens().refreshToken()).andExpect(status().isOk());
+
+        onboardingStatus(phone.id(), phone.tokens().accessToken()).andExpect(status().isOk());
+        onboardingStatus(phone.id(), watchAccess).andExpect(status().isOk());
+        refresh(read(retried, "$.refreshToken")).andExpect(status().isOk());
+        refresh(watchRefresh).andExpect(status().isOk());
+        redeem(waitingCode).andExpect(status().isOk());
+    }
+
     // ---------- helpers ----------
 
     private String codeFor(Account phone) throws Exception {
@@ -298,8 +365,12 @@ class DeviceLinkFlowTest {
     }
 
     private ResultActions requestCode(Account caller, long pathUserId, String refreshToken) throws Exception {
+        return requestCode(caller.tokens().accessToken(), pathUserId, refreshToken);
+    }
+
+    private ResultActions requestCode(String accessToken, long pathUserId, String refreshToken) throws Exception {
         return mockMvc.perform(post("/api/users/{userId}/identity/device-link", pathUserId)
-                .header("Authorization", "Bearer " + caller.tokens().accessToken())
+                .header("Authorization", "Bearer " + accessToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"refreshToken\":\"" + refreshToken + "\"}"));
     }
@@ -333,6 +404,10 @@ class DeviceLinkFlowTest {
 
     private static String body(ResultActions result) throws Exception {
         return result.andReturn().getResponse().getContentAsString();
+    }
+
+    private static int statusOf(ResultActions result) {
+        return result.andReturn().getResponse().getStatus();
     }
 
     private int codeRows(long userId) {

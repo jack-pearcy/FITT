@@ -43,6 +43,7 @@ public class IdentityAuthService {
     private final MfaService mfaService;
     private final DeviceLinkService deviceLinkService;
     private final LoginAttemptService loginAttempts;
+    private final SessionEndService sessionEndService;
 
     public IdentityAuthService(
             AuthenticationManager authenticationManager,
@@ -53,7 +54,8 @@ public class IdentityAuthService {
             RefreshTokenService refreshTokenService,
             MfaService mfaService,
             DeviceLinkService deviceLinkService,
-            LoginAttemptService loginAttempts
+            LoginAttemptService loginAttempts,
+            SessionEndService sessionEndService
     ) {
         this.authenticationManager = authenticationManager;
         this.jwtEncoder = jwtEncoder;
@@ -64,6 +66,7 @@ public class IdentityAuthService {
         this.mfaService = mfaService;
         this.deviceLinkService = deviceLinkService;
         this.loginAttempts = loginAttempts;
+        this.sessionEndService = sessionEndService;
     }
 
     // Duplicate check runs first so we return a clean 409 instead of letting
@@ -161,7 +164,8 @@ public class IdentityAuthService {
 
     // Trades a refresh token for a new pair. The presented token is retired, so
     // the caller must store the new one. Not transactional here on purpose: the
-    // rotation commits on its own, including the revocation it does on a replay.
+    // rotation commits on its own, including the end of every session that a
+    // replay brings.
     public AuthTokens refresh(String refreshToken) {
         RefreshTokenService.Rotation rotation = refreshTokenService.rotate(refreshToken);
         UserEntity user = userRepository.findById(rotation.userId())
@@ -199,12 +203,11 @@ public class IdentityAuthService {
             throw new IllegalArgumentException("New password must be different from the current one");
         }
 
+        // changePassword adds to the token version itself. The refresh tokens
+        // go, and a code asked for under the old password must not outlive it,
+        // and neither must a sign-in that got past it and waits for its code.
         user.changePassword(passwordEncoder.encode(newPassword));
-        refreshTokenService.endAllLogins(userId);
-        // A code asked for under the old password must not outlive it, and
-        // neither must a sign-in that got past it and waits for its code.
-        deviceLinkService.eraseAll(userId);
-        mfaService.endPendingChallenges(userId);
+        sessionEndService.eraseSignIns(userId);
         return tokensFor(user);
     }
 
@@ -242,13 +245,11 @@ public class IdentityAuthService {
     // tokens, any device link code and any half-done sign-in go, and the new
     // token version makes every access token issued before now fail. The fresh
     // pair returned keeps the caller signed in. Runs in the caller's transaction.
+    // The reset itself is SessionEndService's, the same one a refresh token
+    // presented twice gets.
     private AuthTokens endOtherSessions(Long userId) {
-        UserEntity user = userRepository.findById(userId)
+        UserEntity user = sessionEndService.endEverySession(userId)
                 .orElseThrow(() -> new AccessDeniedException("access denied"));
-        refreshTokenService.endAllLogins(userId);
-        deviceLinkService.eraseAll(userId);
-        mfaService.endPendingChallenges(userId);
-        user.bumpTokenVersion();
         return tokensFor(user);
     }
 

@@ -21,10 +21,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 // The rotation rules, with the repository mocked and the clock fixed.
@@ -36,6 +38,7 @@ class RefreshTokenServiceTest {
     private static final long TTL_SECONDS = 600;
 
     @Mock private RefreshTokenRepository repository;
+    @Mock private SessionEndService sessionEndService;
 
     private RefreshTokenService service;
 
@@ -43,7 +46,7 @@ class RefreshTokenServiceTest {
     void setUp() {
         JwtProperties props = new JwtProperties();
         props.setRefreshTtlSeconds(TTL_SECONDS);
-        service = new RefreshTokenService(repository, props, Clock.fixed(NOW, ZoneOffset.UTC));
+        service = new RefreshTokenService(repository, props, sessionEndService, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private RefreshTokenEntity stored(String token, String family, Instant expiresAt) {
@@ -115,13 +118,14 @@ class RefreshTokenServiceTest {
     }
 
     @Test
-    void rotate_alreadyUsedToken_revokesTheWholeFamily() {
+    void rotate_alreadyUsedToken_endsEverySessionOfTheAccount() {
         RefreshTokenEntity used = stored("presented", "family-1", NOW.plusSeconds(60));
         used.revoke(NOW.minusSeconds(30));
+        aLaterTokenExistsInTheFamily();
 
         assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
 
-        verify(repository).revokeFamily("family-1", NOW);
+        verify(sessionEndService).endEverySession(7L);
         verify(repository, never()).save(any());
     }
 
@@ -129,7 +133,13 @@ class RefreshTokenServiceTest {
     private RefreshTokenEntity rotatedAt(String token, Instant revokedAt) {
         RefreshTokenEntity entity = stored(token, "family-1", NOW.plusSeconds(60));
         entity.revoke(revokedAt);
+        aLaterTokenExistsInTheFamily();
         return entity;
+    }
+
+    // Entities built here have no id, so the id is matched loosely.
+    private void aLaterTokenExistsInTheFamily() {
+        lenient().when(repository.existsByFamilyIdAndIdGreaterThan(eq("family-1"), any())).thenReturn(true);
     }
 
     private RefreshTokenEntity liveSuccessor(Instant createdAt) {
@@ -153,10 +163,11 @@ class RefreshTokenServiceTest {
         assertThat(fresh.getCreatedAt()).isEqualTo(NOW.plusNanos(1_000));
         assertThat(successor.isRevoked()).isTrue();
         verify(repository, never()).revokeFamily(anyString(), any());
+        verifyNoInteractions(sessionEndService);
     }
 
     @Test
-    void replayAfterWindowRevokesFamily() {
+    void replayAfterWindowEndsEverySession() {
         Instant rotated = NOW.minusSeconds(31);
         rotatedAt("presented", rotated);
         RefreshTokenEntity successor = liveSuccessor(rotated);
@@ -165,12 +176,12 @@ class RefreshTokenServiceTest {
 
         assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
 
-        verify(repository).revokeFamily("family-1", NOW);
+        verify(sessionEndService).endEverySession(7L);
         verify(repository, never()).save(any());
     }
 
     @Test
-    void replayAfterSuccessorWasUsedRevokesFamily() {
+    void replayAfterSuccessorWasUsedEndsEverySession() {
         Instant rotated = NOW.minusSeconds(10);
         rotatedAt("presented", rotated);
         // The successor was rotated in its turn, so the live token is its child.
@@ -179,12 +190,12 @@ class RefreshTokenServiceTest {
 
         assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
 
-        verify(repository).revokeFamily("family-1", NOW);
+        verify(sessionEndService).endEverySession(7L);
         verify(repository, never()).save(any());
     }
 
     @Test
-    void secondGraceReplayRevokesFamily() {
+    void secondGraceReplayEndsEverySession() {
         Instant rotated = NOW.minusSeconds(10);
         rotatedAt("presented", rotated);
         RefreshTokenEntity successor = liveSuccessor(rotated);
@@ -197,12 +208,12 @@ class RefreshTokenServiceTest {
 
         assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
 
-        verify(repository).revokeFamily("family-1", NOW);
+        verify(sessionEndService).endEverySession(7L);
         verify(repository, times(1)).save(any());
     }
 
     @Test
-    void successorPresentedAfterAGraceRetryRevokesFamily() {
+    void successorPresentedAfterAGraceRetryEndsEverySession() {
         // A retried within the window retires its successor B and mints C. Whoever
         // presents B now is a second client on this login: the one that lost the
         // answer never held B. So B must not open a grace window of its own.
@@ -218,18 +229,35 @@ class RefreshTokenServiceTest {
 
         assertThatThrownBy(() -> service.rotate("successor")).isInstanceOf(InvalidRefreshTokenException.class);
 
-        verify(repository).revokeFamily("family-1", NOW);
+        verify(sessionEndService).endEverySession(7L);
         verify(repository, times(1)).save(any());
     }
 
     @Test
     void replayAfterLogoutStillFails() {
-        // Logout revokes the whole family, so no live token is left.
+        // Logout revokes the whole family, so no live token is left. The
+        // presented token was rotated before that, so this is still a replay.
         rotatedAt("presented", NOW.minusSeconds(5));
         when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of());
 
         assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
 
+        verify(sessionEndService).endEverySession(7L);
+        verify(repository, never()).save(any());
+    }
+
+    @Test
+    void aSignedOutTokenPresentedAgain_isRefusedAndEndsNothing() {
+        // The newest token of its family, retired by a logout: nothing was
+        // issued after it.
+        RefreshTokenEntity signedOut = stored("presented", "family-1", NOW.plusSeconds(60));
+        signedOut.revoke(NOW.minusSeconds(5));
+        when(repository.findLiveInFamilyForUpdate("family-1")).thenReturn(List.of());
+        when(repository.existsByFamilyIdAndIdGreaterThan(eq("family-1"), any())).thenReturn(false);
+
+        assertThatThrownBy(() -> service.rotate("presented")).isInstanceOf(InvalidRefreshTokenException.class);
+
+        verifyNoInteractions(sessionEndService);
         verify(repository, never()).save(any());
     }
 
@@ -250,6 +278,7 @@ class RefreshTokenServiceTest {
 
         assertThat(expired.isRevoked()).isFalse();
         verify(repository, never()).revokeFamily(anyString(), any());
+        verifyNoInteractions(sessionEndService);
         verify(repository, never()).save(any());
     }
 
