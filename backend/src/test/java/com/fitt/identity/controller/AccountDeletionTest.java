@@ -152,6 +152,23 @@ class AccountDeletionTest {
                 .andExpect(status().isUnauthorized());
     }
 
+    // No real password is this long, so it is refused before the password check
+    // runs and does not count as a guess. One of 256 still reaches the check.
+    @Test
+    void anOversizedPassword_is400_andIsNotCountedAsAMiss() throws Exception {
+        Account account = registerWithData();
+
+        delete(account, account.id(), "x".repeat(257))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.password").value("Password is too long"));
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isZero();
+
+        delete(account, account.id(), "x".repeat(256))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.password").value("Password is incorrect"));
+        assertThat(userRepository.findById(account.id()).orElseThrow().getFailedLogins()).isEqualTo(1);
+    }
+
     @Test
     void missingPassword_is400() throws Exception {
         Account account = registerWithData();
