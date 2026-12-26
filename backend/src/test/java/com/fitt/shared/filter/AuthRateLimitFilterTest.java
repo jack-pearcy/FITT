@@ -4,10 +4,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -103,6 +105,16 @@ class AuthRateLimitFilterTest {
         assertThat(call(filter, "POST", LOGIN, "10.0.0.1").getStatus()).isEqualTo(429);
     }
 
+    // An IPv4 client can arrive written in IPv6 form. It must not get a second
+    // budget for the other spelling.
+    @Test
+    void ipv4WrittenAsIpv6_sharesTheBudgetOfThePlainAddress() throws Exception {
+        AuthRateLimitFilter filter = new AuthRateLimitFilter(1, 60, new MutableClock());
+
+        assertThat(call(filter, "POST", LOGIN, "::ffff:10.0.0.1").getStatus()).isEqualTo(200);
+        assertThat(call(filter, "POST", LOGIN, "10.0.0.1").getStatus()).isEqualTo(429);
+    }
+
     // The router decodes the path before it matches, so an encoded letter still
     // reaches the handler. The limit must count those requests too.
     @Test
@@ -170,6 +182,16 @@ class AuthRateLimitFilterTest {
     }
 
     @Test
+    void refresh_isLimited_andSharesTheBudgetWithLogin() throws Exception {
+        AuthRateLimitFilter filter = new AuthRateLimitFilter(2, 60, new MutableClock());
+
+        assertThat(call(filter, "POST", "/api/identity/auth/refresh", "1.1.1.1").getStatus()).isEqualTo(200);
+        assertThat(call(filter, "POST", LOGIN, "1.1.1.1").getStatus()).isEqualTo(200);
+
+        assertThat(call(filter, "POST", "/api/identity/auth/refresh", "1.1.1.1").getStatus()).isEqualTo(429);
+    }
+
+    @Test
     void theSecondSignInStep_andTheTwoStepSettings_areLimited() throws Exception {
         for (String path : new String[] {
                 "/api/identity/auth/mfa",
@@ -203,5 +225,31 @@ class AuthRateLimitFilterTest {
         for (int i = 0; i < 3; i++) {
             assertThat(call(filter, "GET", "/api/users/7/identity/mfa", "1.1.1.1").getStatus()).isEqualTo(200);
         }
+    }
+
+    // Past 10,000 clients the filter drops the idle ones. A client is idle when its
+    // newest attempt has aged out; one with a recent attempt must keep its count,
+    // or a flood of addresses would hand it a fresh budget.
+    @Test
+    void sweepDropsOnlyIdleClients() {
+        AuthRateLimitFilter filter = new AuthRateLimitFilter(2, 60, new MutableClock());
+        filter.tryAcquire("active", 0);
+        for (int i = 0; i < 10_000; i++) {
+            filter.tryAcquire("idle-" + i, 0);
+        }
+        filter.tryAcquire("active", 30_000);
+        assertThat(trackedClients(filter)).hasSize(10_001);
+
+        assertThat(filter.tryAcquire("new", 61_000)).isZero();
+
+        assertThat(trackedClients(filter)).containsOnlyKeys("active", "new");
+        // The attempt at 30 s still counts, so one more is allowed and not two.
+        assertThat(filter.tryAcquire("active", 61_000)).isZero();
+        assertThat(filter.tryAcquire("active", 61_000)).isEqualTo(29);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, ?> trackedClients(AuthRateLimitFilter filter) {
+        return (Map<String, ?>) ReflectionTestUtils.getField(filter, "attemptsByClient");
     }
 }
