@@ -71,7 +71,7 @@ Phases 0 to 20 are complete. Their full text is in `docs/roadmap-history.md` (mo
 
 ## Keeping this file small
 
-- This file stays under 30 KB. It holds the product definition, the open phases and the cross-cutting notes.
+- This file stays under 30 KB. It holds the product definition and the open phases.
 - When a phase finishes, move its section word for word to the end of `docs/roadmap-history.md` and name it under "Finished phases" above.
 - Check each move with a script: every moved line must appear in the history file, in order.
 - Per-PR stories belong in the PR body, not here.
@@ -86,7 +86,7 @@ Tracked for the future; not scheduled.
 - Cloud-config / infrastructure-as-code provisioning (fold the runbook into an automated bootstrap script).
 - Cloudflare proxy / CDN (orange cloud) in front, with SSL mode Full (strict) to avoid loops.
 - Formal required-reviewers approval gate (needs public repo or Enterprise).
-- Secret rotation: production uses freshly generated values, and any further rotation should follow.
+- Secret rotation: production uses freshly generated values.
 
 ---
 
