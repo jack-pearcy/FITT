@@ -1,5 +1,6 @@
 package com.fitt.coach.service;
 
+import com.fitt.coach.service.exception.CoachFailedException;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 // The real ClaudeCoachModel and the real Anthropic SDK against a fake API on
 // localhost. Nothing leaves the machine and no real key is used: the test sees
@@ -39,6 +41,7 @@ class ClaudeCoachModelFakeApiTest {
     private final List<String> requestBodies = new ArrayList<>();
     private final List<String> apiKeys = new ArrayList<>();
     private HttpServer server;
+    private boolean cutFirstReplyShort;
 
     @BeforeEach
     void startFakeApi() throws IOException {
@@ -54,6 +57,14 @@ class ClaudeCoachModelFakeApiTest {
             apiKeys.add(apiKey);
             byte[] body = REPLY.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
+            if (cutFirstReplyShort && requestBodies.size() == 1) {
+                // A 200 that promises the whole reply and breaks off halfway.
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body, 0, body.length / 2);
+                exchange.getResponseBody().flush();
+                exchange.close();
+                return;
+            }
             exchange.sendResponseHeaders(200, body.length);
             try (OutputStream out = exchange.getResponseBody()) {
                 out.write(body);
@@ -109,6 +120,19 @@ class ClaudeCoachModelFakeApiTest {
         CoachModel.CoachAnswer answer = model.review("Coach instructions", "Training summary");
 
         assertThat(answer.tokens()).isEqualTo(1200 + 500 + 2600 + 340);
+    }
+
+    // An answer that breaks off on the way back was already billed. Sending the
+    // call again would bill a second one that the spend cap never counts.
+    @Test
+    void review_neverResendsACallWhoseAnswerBrokeOff() {
+        cutFirstReplyShort = true;
+        ClaudeCoachModel model = new ClaudeCoachModel(properties());
+
+        Throwable thrown = catchThrowable(() -> model.review("Coach instructions", "Training summary"));
+
+        assertThat(requestBodies).hasSize(1);
+        assertThat(thrown).isInstanceOf(CoachFailedException.class);
     }
 
     // The key goes wherever base-url points: only https, or http to this machine.
