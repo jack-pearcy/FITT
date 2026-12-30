@@ -44,9 +44,11 @@ public class ClaudeCoachModel implements CoachModel {
         AnthropicOkHttpClient.Builder builder = AnthropicOkHttpClient.builder()
                 .apiKey(apiKey.strip())
                 .timeout(Duration.ofSeconds(properties.getTimeoutSeconds()))
-                // One retry at most, so a slow failure cannot hold the request
-                // for several timeouts in a row.
-                .maxRetries(1);
+                // No retries: a call whose answer broke off may already be billed,
+                // and CoachService reserves the cost of one call. The user asks
+                // again instead. OkHttp may still repeat a request the API turned
+                // away unanswered (a redirect, or a 503 with Retry-After: 0).
+                .maxRetries(0);
         String baseUrl = properties.getBaseUrl();
         if (baseUrl != null && !baseUrl.isBlank()) {
             builder.baseUrl(checkedBaseUrl(baseUrl.strip()));
@@ -80,7 +82,7 @@ public class ClaudeCoachModel implements CoachModel {
             log.warn("Coach request failed with HTTP status {}", e.statusCode());
             throw new CoachFailedException("The coach could not answer right now", e);
         } catch (AnthropicException e) {
-            log.warn("Coach request failed before a response arrived: {}", e.getClass().getSimpleName());
+            log.warn("Coach request failed without a complete answer: {}", e.getClass().getSimpleName());
             throw new CoachFailedException("The coach could not answer right now", e);
         }
 
