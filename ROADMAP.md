@@ -86,35 +86,7 @@ Tracked for the future; not scheduled.
 - Cloud-config / infrastructure-as-code provisioning (fold the runbook into an automated bootstrap script).
 - Cloudflare proxy / CDN (orange cloud) in front, with SSL mode Full (strict) to avoid loops.
 - Formal required-reviewers approval gate (needs public repo or Enterprise).
-- Secret rotation: the dev DB password and JWT secret were exposed in chat; production uses freshly generated
-  values, and any further rotation should follow.
-
----
-
-## Interview Readiness (cross-cutting, ongoing)
-
-- Skills-fluency practice track: deliberately drill every technology FITT touched (Spring Boot, Spring Security,
-  JPA, bounded contexts, Flyway; Angular signals/RxJS/guards/interceptors/TestBed; JUnit/Mockito/Testcontainers/
-  Vitest; Docker/Compose/Caddy/GitHub Actions/GHCR; Linux hardening, DNS, ACME; MySQL, JWT) until each can be
-  explained and re-derived under questioning. Method: explain cold (quiz gate), rebuild small isolated versions
-  in senior-dev mode, anticipate follow-ups (why this not the alternative, what I'd do differently).
-- Mock-interviewer quizzing mode drilling stack choices, architecture, request lifecycle, security, testing,
-  deploy, tradeoffs.
-- FITT Mega Project Guide (post-development): cover-to-cover guide teaching all of FITT from the ground up,
-  PLUS a complete set of project flowcharts, every relevant file, component, flow, bounded context, request
-  lifecycle, data model/ERD, and frontend flow charted so the whole system is understandable from the diagrams.
-- Interview cheat sheet: trimmed (<=2 page) FITT Bible covering stack, architecture decisions, key lessons, and
-  what would be done differently.
-- AI tool framing: transparent about AI use, framed as interactive learning with personal accountability (the
-  quiz gate is the concrete proof point), not passive reliance.
-
----
-
-## Post-FITT — Second Portfolio Project (planned working agreement)
-
-Senior-dev mode: no Claude lectures. Claude directs to official docs (angular.dev, docs.spring.io,
-typescriptlang.org), reviews the work, and pushes back. Lean practice toward Angular and TypeScript before
-backend topics, since frontend is the weaker side.
+- Secret rotation: production uses freshly generated values, and any further rotation should follow.
 
 ---
 

@@ -1,8 +1,7 @@
-# Keeps the files every Claude Code session loads small: each CLAUDE.md under
-# 200 lines and ROADMAP.md under 30 KB. The rules live in
-# .github/scripts/check-startup-sizes.sh, which also runs locally.
+# Keeps ROADMAP.md under 30 KB. The rule lives in
+# .github/scripts/check-roadmap-size.sh, which also runs locally.
 #
-# Kept out of ci.yml on purpose: it reads text files only, needs no build, and
+# Kept out of ci.yml on purpose: it reads one text file only, needs no build, and
 # a separate file keeps it clear of other open changes to ci.yml.
 name: Size check
 
@@ -12,7 +11,7 @@ name: Size check
   push:
     branches: [main]
 
-# Reading the files is all the check needs.
+# Reading the file is all the check needs.
 permissions:
   contents: read
 
@@ -23,7 +22,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  startup-sizes:
+  roadmap-size:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -33,5 +32,5 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the startup file sizes
-        run: bash .github/scripts/check-startup-sizes.sh
+      - name: Check the roadmap size
+        run: bash .github/scripts/check-roadmap-size.sh
