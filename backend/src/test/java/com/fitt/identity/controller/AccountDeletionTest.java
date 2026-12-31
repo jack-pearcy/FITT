@@ -1,5 +1,6 @@
 package com.fitt.identity.controller;
 
+import com.fitt.coach.service.CoachRateLimiter;
 import com.fitt.identity.repository.UserRepository;
 import com.fitt.identity.service.AuthTokens;
 import com.fitt.identity.service.IdentityAuthService;
@@ -57,6 +58,9 @@ class AccountDeletionTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private CoachRateLimiter coachRateLimiter;
+
     private record Account(long id, String email, String password, AuthTokens tokens) {
     }
 
@@ -77,6 +81,17 @@ class AccountDeletionTest {
         assertThat(rowCounts(staying.id())).isEqualTo(stayingBefore);
         assertThat(userRepository.existsById(staying.id())).isTrue();
         assertThat(libraryExercises()).isEqualTo(libraryBefore);
+    }
+
+    @Test
+    void deleteAccount_forgetsTheCoachReviewTimesKeptInMemory() throws Exception {
+        Account account = registerWithData();
+        int whole = coachRateLimiter.allowance(account.id()).left();
+        coachRateLimiter.tryAcquire(account.id());
+
+        delete(account, account.id(), account.password()).andExpect(status().isNoContent());
+
+        assertThat(coachRateLimiter.allowance(account.id()).left()).isEqualTo(whole);
     }
 
     @Test
@@ -235,6 +250,9 @@ class AccountDeletionTest {
                 + "values (?, 'DOUBLE_PROGRESSION')", id);
         jdbc.update("insert into body_weight_entries (owner_user_id, logged_at, weight, created_at) "
                 + "values (?, '2026-11-01', 80.5, now())", id);
+
+        jdbc.update("insert into coach_consents (owner_user_id, consent_version, consented_at) "
+                + "values (?, 1, now())", id);
 
         jdbc.update("insert into exercises (owner_user_id, name, muscle_group, is_custom) "
                 + "values (?, 'Own Curl', 'BICEPS', true)", id);

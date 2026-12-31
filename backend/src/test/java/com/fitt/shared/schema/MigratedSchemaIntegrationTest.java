@@ -76,5 +76,12 @@ class MigratedSchemaIntegrationTest {
                 + " or (column_name = 'login_locked_until' and data_type = 'datetime'"
                 + " and datetime_precision = 6 and is_nullable = 'YES'))", Integer.class);
         assertThat(lockColumns).isEqualTo(2);
+
+        // V16's key: one agreement to the coach per user.
+        Integer consentKey = jdbc.queryForObject("select count(*) from information_schema.statistics"
+                + " where table_schema = database() and table_name = 'coach_consents'"
+                + " and index_name = 'uk_coach_consents_owner' and column_name = 'owner_user_id'"
+                + " and non_unique = 0", Integer.class);
+        assertThat(consentKey).isEqualTo(1);
     }
 }

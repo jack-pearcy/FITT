@@ -1,5 +1,6 @@
 package com.fitt.coach.controller;
 
+import com.fitt.coach.service.CoachConsentService;
 import com.fitt.coach.service.CoachModel;
 import com.fitt.coach.service.CoachSpendCap;
 import com.fitt.coach.service.exception.CoachFailedException;
@@ -65,6 +66,9 @@ class CoachReviewTest {
     @Autowired
     private ExerciseService exerciseService;
 
+    @Autowired
+    private CoachConsentService consentService;
+
     @MockitoBean
     private CoachModel coachModel;
 
@@ -92,7 +96,8 @@ class CoachReviewTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.review").value("Solid week. Add 2.5 kg next time."))
                 .andExpect(jsonPath("$.sessionsReviewed").value(1))
-                .andExpect(jsonPath("$.generatedAt").isNotEmpty());
+                .andExpect(jsonPath("$.generatedAt").isNotEmpty())
+                .andExpect(jsonPath("$.reviewsLeft").value(4));
 
         ArgumentCaptor<String> sent = ArgumentCaptor.forClass(String.class);
         verify(coachModel).review(anyString(), sent.capture());
@@ -217,6 +222,9 @@ class CoachReviewTest {
     private Account register() {
         String email = "coach-" + UUID.randomUUID() + "@example.com";
         AuthTokens tokens = authService.register(email, "pw-" + UUID.randomUUID());
-        return new Account(userRepository.findByEmail(email).orElseThrow().getId(), email, tokens);
+        long id = userRepository.findByEmail(email).orElseThrow().getId();
+        // Every account here agreed to the coach. CoachConsentTest covers the ones that did not.
+        consentService.grant(id, consentService.currentVersion());
+        return new Account(id, email, tokens);
     }
 }

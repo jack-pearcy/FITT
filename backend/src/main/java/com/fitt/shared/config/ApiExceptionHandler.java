@@ -24,6 +24,8 @@ import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import com.fitt.coach.service.exception.CoachConsentRequiredException;
+import com.fitt.coach.service.exception.CoachConsentVersionException;
 import com.fitt.coach.service.exception.CoachFailedException;
 import com.fitt.coach.service.exception.CoachLimitException;
 import com.fitt.coach.service.exception.CoachUnavailableException;
@@ -68,6 +70,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
             "uk_user_goals_owner",
             "uk_user_progression_preferences_owner",
             "uk_body_weight_user_logged_at",
+            "uk_coach_consents_owner",
             "uk_refresh_tokens_hash",
             "uk_mfa_challenges_hash",
             "uk_device_link_codes_hash",
@@ -299,6 +302,25 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage());
         problem.setTitle("Coach Unavailable");
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(problem);
+    }
+
+    // 403 with a code, so the app can tell "ask the user first" from any other 403.
+    @ExceptionHandler(CoachConsentRequiredException.class)
+    public ResponseEntity<ProblemDetail> handleCoachConsentRequired(CoachConsentRequiredException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, ex.getMessage());
+        problem.setTitle("Coach Consent Required");
+        problem.setProperty("code", "COACH_CONSENT_REQUIRED");
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(problem);
+    }
+
+    // 409 with a code: the app has another wording than the server asks for, and
+    // has to be updated. Sending the same request again cannot help.
+    @ExceptionHandler(CoachConsentVersionException.class)
+    public ResponseEntity<ProblemDetail> handleCoachConsentVersion(CoachConsentVersionException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        problem.setTitle("Coach Consent Text Changed");
+        problem.setProperty("code", "COACH_CONSENT_VERSION");
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
     }
 
     // 502: this server worked, the model behind it did not give an answer.
