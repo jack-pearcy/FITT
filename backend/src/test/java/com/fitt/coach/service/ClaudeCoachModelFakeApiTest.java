@@ -94,6 +94,9 @@ class ClaudeCoachModelFakeApiTest {
         assertThat(body.get("messages")).hasSize(1);
         assertThat(body.get("messages").get(0).get("role").asString()).isEqualTo("user");
         assertThat(body.get("messages").get(0).toString()).contains("Training summary");
+        // No tools: the model can only write text, whatever a name asks it to do.
+        assertThat(body.has("tools")).isFalse();
+        assertThat(body.has("mcp_servers")).isFalse();
         // No user id, no metadata: the privacy rule in CoachService.
         assertThat(body.has("metadata")).isFalse();
     }
