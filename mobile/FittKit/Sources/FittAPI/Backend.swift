@@ -5,7 +5,7 @@ import Foundation
 public enum BackendError: Error, Equatable, Sendable {
     /// 401. On login the credentials were wrong; anywhere else the token is missing or expired.
     case unauthorized
-    /// 429 from the auth rate limiter, with the server's Retry-After in seconds when present.
+    /// 429 from the auth rate limiter or the coach's daily limit, with the server's Retry-After in seconds when present.
     case rateLimited(retryAfter: Int?)
     /// Any other 4xx or 5xx that came with a problem body.
     case problem(status: Int, APIProblem)
@@ -15,6 +15,9 @@ public enum BackendError: Error, Equatable, Sendable {
     case undecodableResponse
     /// The request never got an HTTP response (offline, timeout, TLS failure).
     case transport
+    /// A paid call that never left the phone, so it cost nothing. Only the coach
+    /// review throws it: other calls do not need to know the difference.
+    case notSent
     /// 409 on start: a workout is already open, on this device or another, and
     /// the server names it so the caller can resume it instead.
     case openSessionExists(openSessionId: Int64)
@@ -355,7 +358,37 @@ public struct Backend: Sendable {
         _ = try await perform("DELETE", "/api/users/\(userId)/measurements/weight/\(entryId)", body: nil as NoBody?, authenticated: true)
     }
 
+    // MARK: Coach
+
+    /// Whether the coach can be asked, and how many reviews are left. Uses none.
+    public func coachStatus(userId: Int64) async throws -> CoachStatus {
+        try await get("/api/users/\(userId)/coach")
+    }
+
+    /// Stores the user's agreement to the wording with this version. The server
+    /// answers 409 when it asks for another one.
+    public func grantCoachConsent(version: Int, userId: Int64) async throws {
+        try await post("/api/users/\(userId)/coach/consent", body: CoachConsentGrant(version: version))
+    }
+
+    public func withdrawCoachConsent(userId: Int64) async throws {
+        _ = try await perform("DELETE", "/api/users/\(userId)/coach/consent", body: nil as NoBody?, authenticated: true)
+    }
+
+    /// Asks for one review. Every review is a paid call to the model, so a
+    /// failure or a timeout is never sent again from here: only the user asks
+    /// again. The one repeat is after a 401, which the server answers before the
+    /// coach is reached, so nothing was paid for.
+    public func coachReview(userId: Int64) async throws -> CoachReview {
+        try await send("POST", "/api/users/\(userId)/coach/review", body: nil as NoBody?, authenticated: true, paid: true)
+    }
+
     // MARK: Transport
+
+    /// Mirrors the backend `CoachConsentRequest` record.
+    private struct CoachConsentGrant: Encodable {
+        let version: Int
+    }
 
     private struct NoBody: Encodable {}
 
@@ -378,13 +411,25 @@ public struct Backend: Sendable {
         _ path: String,
         query: [URLQueryItem] = [],
         body: (some Encodable)?,
-        authenticated: Bool
+        authenticated: Bool,
+        paid: Bool = false
     ) async throws -> Response {
-        let data = try await perform(method, path, query: query, body: body, authenticated: authenticated)
+        let data = try await perform(method, path, query: query, body: body, authenticated: authenticated, paid: paid)
         do {
             return try JSONDecoder().decode(Response.self, from: data)
         } catch {
             throw BackendError.undecodableResponse
+        }
+    }
+
+    /// A refresh that fails comes before the paid call, or after the server
+    /// refused it with a 401, so nothing was paid for. A refused refresh still
+    /// ends the session.
+    private func renew(_ tokens: SessionTokens, paid: Bool) async throws -> SessionTokens {
+        do {
+            return try await refresher.refresh(replacing: tokens.accessToken)
+        } catch let error as BackendError where paid && error != .unauthorized {
+            throw BackendError.notSent
         }
     }
 
@@ -400,13 +445,14 @@ public struct Backend: Sendable {
         _ path: String,
         query: [URLQueryItem] = [],
         body: (some Encodable)?,
-        authenticated: Bool
+        authenticated: Bool,
+        paid: Bool = false
     ) async throws -> Data {
         let bodyData = try body.map { try JSONEncoder().encode($0) }
         // The auth routes never get the token: a stale one would be rejected
         // before the credentials are even looked at.
         guard authenticated else {
-            return try await transport.send(method, path, query: query, body: bodyData, accessToken: nil)
+            return try await transport.send(method, path, query: query, body: bodyData, accessToken: nil, paid: paid)
         }
 
         // A Keychain that cannot be read (a locked phone) throws its own error.
@@ -414,16 +460,16 @@ public struct Backend: Sendable {
         // session. Only an empty store goes on without one.
         var tokens = try tokenStore.read()
         if let current = tokens, current.refreshToken != nil, isExpired(current.accessToken) {
-            tokens = try await refresher.refresh(replacing: current.accessToken)
+            tokens = try await renew(current, paid: paid)
         }
         do {
-            return try await transport.send(method, path, query: query, body: bodyData, accessToken: tokens?.accessToken)
+            return try await transport.send(method, path, query: query, body: bodyData, accessToken: tokens?.accessToken, paid: paid)
         } catch BackendError.unauthorized {
             guard let rejected = tokens, rejected.refreshToken != nil else {
                 throw BackendError.unauthorized
             }
-            let renewed = try await refresher.refresh(replacing: rejected.accessToken)
-            return try await transport.send(method, path, query: query, body: bodyData, accessToken: renewed.accessToken)
+            let renewed = try await renew(rejected, paid: paid)
+            return try await transport.send(method, path, query: query, body: bodyData, accessToken: renewed.accessToken, paid: paid)
         }
     }
 
