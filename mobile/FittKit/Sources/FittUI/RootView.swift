@@ -30,7 +30,8 @@ public struct RootView: View {
             tokenStore: services.tokenStore,
             drafts: DraftStore(),
             restAlerts: SystemRestAlerts(),
-            restActivities: restActivities
+            restActivities: restActivities,
+            reviewWait: SystemReviewWait()
         ))
     }
 

@@ -2,7 +2,8 @@ import FittCore
 import SwiftUI
 
 /// Settings, reached from Account: the units every weight is shown in, the rest
-/// length, and the body measures saved at onboarding.
+/// length, the switch that stops sharing workouts with the coach, and the body
+/// measures saved at onboarding.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var isEditing = false
@@ -22,13 +23,25 @@ struct SettingsView: View {
             restLength: model.restLength,
             setRestLength: { model.setRestLength($0) },
             edit: { isEditing = true },
-            retry: { await model.loadBiometrics() }
+            // The coach's section can stand beside the failure, with one of its own.
+            retry: {
+                await model.loadBiometrics()
+                await model.loadCoach()
+            },
+            coach: CoachConsentSection(
+                status: model.coachStatus,
+                isWorking: model.isWorking,
+                problem: model.coachProblem?.message,
+                withdraw: { Task { await model.setCoachConsent(false) } },
+                retry: { await model.loadCoach() }
+            )
         )
         .navigationTitle("Settings")
         .navigationDestination(isPresented: $isEditing) {
             EditBiometricsView(biometrics: model.biometrics)
         }
         .task { await model.loadBiometrics() }
+        .task { await model.loadCoach() }
         // A message about a failed change must not follow the user back to
         // Account. Only while signed in: when the session has ended, the
         // message is for the sign-in screen.
@@ -49,6 +62,8 @@ struct SettingsContent: View {
     var setRestLength: (TimeInterval) -> Void = { _ in }
     let edit: () -> Void
     let retry: () async -> Void
+    /// Nil in the previews of the other sections.
+    var coach: CoachConsentSection?
 
     /// Loaded measures stay on screen when a later change fails. Empty is a
     /// user the server holds no measures for.
@@ -69,7 +84,31 @@ struct SettingsContent: View {
         }
     }
 
+    /// The way to take the agreement back does not wait for the body measures.
+    nonisolated static func showsCoachBeside(_ state: ScreenState<Biometrics>, coachIsShown: Bool) -> Bool {
+        switch state {
+        // Loaded measures have the section in their own list.
+        case .content, .loading: false
+        case .empty, .failed, .offline: coachIsShown
+        }
+    }
+
     var body: some View {
+        Group {
+            if let coach, Self.showsCoachBeside(state, coachIsShown: coach.isShown) {
+                ThemedList {
+                    // Borderless, or a tap anywhere in the row would press its button.
+                    states.buttonStyle(.borderless).bareRow()
+                    coach
+                }
+            } else {
+                states
+            }
+        }
+        .canvas()
+    }
+
+    private var states: some View {
         StatesView(
             state: state,
             empty: EmptyState(
@@ -120,6 +159,8 @@ struct SettingsContent: View {
                     Text("Starts after each set you log. Kept on this phone only.")
                 }
 
+                coach
+
                 Section {
                     LabeledContent("Height", value: units.heightText(centimeters: biometrics.heightCm))
                         .accessibilityIdentifier("height")
@@ -141,7 +182,6 @@ struct SettingsContent: View {
             .motion(value: units)
             .motion(value: biometrics)
         }
-        .canvas()
     }
 
     /// "May 17, 1990" in the user's language.
