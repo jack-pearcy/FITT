@@ -1,6 +1,6 @@
 # FITT Roadmap History
 
-Finished phases moved word for word from `ROADMAP.md`. Nothing loads this file by default; search it by phase number.
+Finished phases moved word for word from `ROADMAP.md`. Search it by phase number.
 
 Moved 2026-12-05: Phases 0 to 20.
 
