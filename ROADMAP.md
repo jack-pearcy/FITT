@@ -71,7 +71,7 @@ Phases 0 to 20 are complete. Their full text is in `docs/roadmap-history.md` (mo
 
 ## Keeping this file small
 
-- This file stays under 30 KB. It holds the product definition, the open phases and the cross-cutting notes.
+- This file stays under 30 KB. It holds the product definition and the open phases.
 - When a phase finishes, move its section word for word to the end of `docs/roadmap-history.md` and name it under "Finished phases" above.
 - Check each move with a script: every moved line must appear in the history file, in order.
 - Per-PR stories belong in the PR body, not here.
@@ -86,35 +86,7 @@ Tracked for the future; not scheduled.
 - Cloud-config / infrastructure-as-code provisioning (fold the runbook into an automated bootstrap script).
 - Cloudflare proxy / CDN (orange cloud) in front, with SSL mode Full (strict) to avoid loops.
 - Formal required-reviewers approval gate (needs public repo or Enterprise).
-- Secret rotation: the dev DB password and JWT secret were exposed in chat; production uses freshly generated
-  values, and any further rotation should follow.
-
----
-
-## Interview Readiness (cross-cutting, ongoing)
-
-- Skills-fluency practice track: deliberately drill every technology FITT touched (Spring Boot, Spring Security,
-  JPA, bounded contexts, Flyway; Angular signals/RxJS/guards/interceptors/TestBed; JUnit/Mockito/Testcontainers/
-  Vitest; Docker/Compose/Caddy/GitHub Actions/GHCR; Linux hardening, DNS, ACME; MySQL, JWT) until each can be
-  explained and re-derived under questioning. Method: explain cold (quiz gate), rebuild small isolated versions
-  in senior-dev mode, anticipate follow-ups (why this not the alternative, what I'd do differently).
-- Mock-interviewer quizzing mode drilling stack choices, architecture, request lifecycle, security, testing,
-  deploy, tradeoffs.
-- FITT Mega Project Guide (post-development): cover-to-cover guide teaching all of FITT from the ground up,
-  PLUS a complete set of project flowcharts, every relevant file, component, flow, bounded context, request
-  lifecycle, data model/ERD, and frontend flow charted so the whole system is understandable from the diagrams.
-- Interview cheat sheet: trimmed (<=2 page) FITT Bible covering stack, architecture decisions, key lessons, and
-  what would be done differently.
-- AI tool framing: transparent about AI use, framed as interactive learning with personal accountability (the
-  quiz gate is the concrete proof point), not passive reliance.
-
----
-
-## Post-FITT — Second Portfolio Project (planned working agreement)
-
-Senior-dev mode: no Claude lectures. Claude directs to official docs (angular.dev, docs.spring.io,
-typescriptlang.org), reviews the work, and pushes back. Lean practice toward Angular and TypeScript before
-backend topics, since frontend is the weaker side.
+- Secret rotation: production uses freshly generated values.
 
 ---
 

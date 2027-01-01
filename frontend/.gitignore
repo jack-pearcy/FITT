@@ -37,7 +37,6 @@ yarn-error.log
 testem.log
 /typings
 __screenshots__/
-FITT_TRANSITION_PROMPT.txt
 
 # System files
 .DS_Store
