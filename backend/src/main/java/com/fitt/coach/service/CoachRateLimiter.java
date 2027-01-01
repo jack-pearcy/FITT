@@ -33,20 +33,51 @@ public class CoachRateLimiter {
         this.clock = clock;
     }
 
+    // What a user has left right now. retryAfterSeconds is 0 while left is above 0.
+    public record Allowance(int left, long retryAfterSeconds) {
+    }
+
+    // Reads the allowance and uses none of it.
+    public Allowance allowance(Long userId) {
+        Deque<Long> reviews = reviewsByUser.get(userId);
+        if (reviews == null) {
+            return new Allowance(dailyLimit, 0);
+        }
+        synchronized (reviews) {
+            long now = clock.millis();
+            dropExpired(reviews, now);
+            int left = Math.max(0, dailyLimit - reviews.size());
+            return new Allowance(left, left > 0 ? 0 : secondsUntilOldestExpires(reviews, now));
+        }
+    }
+
     // Returns 0 when the review may go ahead (and counts it), otherwise the number
     // of seconds until the user may ask again.
     public long tryAcquire(Long userId) {
         long now = clock.millis();
         Deque<Long> reviews = reviewsByUser.computeIfAbsent(userId, k -> new ArrayDeque<>());
         synchronized (reviews) {
-            while (!reviews.isEmpty() && now - reviews.peekFirst() >= WINDOW_MILLIS) {
-                reviews.pollFirst();
-            }
+            dropExpired(reviews, now);
             if (reviews.size() >= dailyLimit) {
-                return Math.max(1, (WINDOW_MILLIS - (now - reviews.peekFirst()) + 999) / 1000);
+                return secondsUntilOldestExpires(reviews, now);
             }
             reviews.addLast(now);
             return 0;
         }
+    }
+
+    // For a deleted account: nothing about it stays in memory.
+    public void forget(Long userId) {
+        reviewsByUser.remove(userId);
+    }
+
+    private static void dropExpired(Deque<Long> reviews, long now) {
+        while (!reviews.isEmpty() && now - reviews.peekFirst() >= WINDOW_MILLIS) {
+            reviews.pollFirst();
+        }
+    }
+
+    private static long secondsUntilOldestExpires(Deque<Long> reviews, long now) {
+        return Math.max(1, (WINDOW_MILLIS - (now - reviews.peekFirst()) + 999) / 1000);
     }
 }

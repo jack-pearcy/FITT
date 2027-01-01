@@ -52,4 +52,34 @@ class CoachRateLimiterTest {
         clock.advanceHours(1);
         assertThat(limiter.tryAcquire(1L)).isZero();
     }
+
+    @Test
+    void forgettingAUserLeavesTheOthersCounted() {
+        CoachRateLimiter limiter = new CoachRateLimiter(2, new MutableClock());
+        limiter.tryAcquire(1L);
+        limiter.tryAcquire(2L);
+
+        limiter.forget(1L);
+
+        assertThat(limiter.allowance(1L).left()).isEqualTo(2);
+        assertThat(limiter.allowance(2L).left()).isEqualTo(1);
+    }
+
+    @Test
+    void allowance_countsOnlyTheLastDay_andAskingUsesNothing() {
+        MutableClock clock = new MutableClock();
+        CoachRateLimiter limiter = new CoachRateLimiter(2, clock);
+        assertThat(limiter.allowance(1L).left()).isEqualTo(2);
+
+        limiter.tryAcquire(1L);
+        assertThat(limiter.allowance(1L).left()).isEqualTo(1);
+        assertThat(limiter.allowance(1L).left()).isEqualTo(1);
+
+        limiter.tryAcquire(1L);
+        limiter.tryAcquire(1L);
+        assertThat(limiter.allowance(1L)).isEqualTo(new CoachRateLimiter.Allowance(0, 86_400));
+
+        clock.advanceHours(24);
+        assertThat(limiter.allowance(1L).left()).isEqualTo(2);
+    }
 }
