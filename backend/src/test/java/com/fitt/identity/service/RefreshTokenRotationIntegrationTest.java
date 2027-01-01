@@ -54,7 +54,8 @@ class RefreshTokenRotationIntegrationTest {
 
         // Two retries of the same retired token arrive together. The row lock on
         // the presented token lets one in first: it is the quick retry and gets a
-        // fresh token. The other then counts as a second replay and ends the login.
+        // fresh token. The other then counts as a second replay and ends every
+        // session of the user, which removes the user's refresh tokens.
         int retries = 2;
         CyclicBarrier together = new CyclicBarrier(retries);
         Callable<RefreshTokenService.Rotation> retry = () -> {
@@ -80,9 +81,7 @@ class RefreshTokenRotationIntegrationTest {
 
         assertThat(accepted).hasSize(1);
         assertThat(refused).isEqualTo(1);
-        // The login, the normal rotation, and the one token the retry minted.
-        assertThat(tokenCount(userId)).isEqualTo(3);
-        assertThat(liveTokenCount(userId)).isZero();
+        assertThat(tokenCount(userId)).isZero();
     }
 
     @Test

@@ -26,6 +26,10 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshTokenEntity
     @Query("select t from RefreshTokenEntity t where t.familyId = :familyId and t.revokedAt is null")
     List<RefreshTokenEntity> findLiveInFamilyForUpdate(@Param("familyId") String familyId);
 
+    // Whether a token was issued in the family after this one. Ids rise with
+    // each insert, so this does not depend on any clock.
+    boolean existsByFamilyIdAndIdGreaterThan(String familyId, Long id);
+
     // Read only, no lock. For checking a token without rotating it.
     Optional<RefreshTokenEntity> findByTokenHash(String tokenHash);
 
@@ -37,7 +41,8 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshTokenEntity
     @Query("delete from RefreshTokenEntity t where t.ownerUserId = :ownerUserId and t.expiresAt < :now")
     int deleteExpired(@Param("ownerUserId") Long ownerUserId, @Param("now") Instant now);
 
-    // Account deletion. Every login on every device ends with it.
+    // Account deletion, and the end of every session. Every login on every
+    // device ends with it.
     @Modifying
     @Query("delete from RefreshTokenEntity t where t.ownerUserId = :ownerUserId")
     int deleteAllForUser(@Param("ownerUserId") Long ownerUserId);

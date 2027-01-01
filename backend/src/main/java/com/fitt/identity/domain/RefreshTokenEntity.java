@@ -51,6 +51,10 @@ public class RefreshTokenEntity {
         this.expiresAt = expiresAt;
     }
 
+    public Long getId() {
+        return id;
+    }
+
     public Long getOwnerUserId() {
         return ownerUserId;
     }
