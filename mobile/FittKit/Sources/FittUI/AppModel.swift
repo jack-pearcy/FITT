@@ -115,6 +115,7 @@ public final class AppModel {
     /// The alert when rest is over. Nil schedules none, which is what the tests
     /// and previews get unless they pass one.
     private let restAlerts: (any RestAlerts)?
+    private let reviewWait: (any ReviewWait)?
     /// The countdown on the Lock Screen and in the Dynamic Island. Nil shows
     /// none, which is what the tests and previews get unless they pass one.
     private let restActivities: (any RestActivities)?
@@ -131,6 +132,7 @@ public final class AppModel {
         drafts: DraftStore? = nil,
         restAlerts: (any RestAlerts)? = nil,
         restActivities: (any RestActivities)? = nil,
+        reviewWait: (any ReviewWait)? = nil,
         deviceSettings: DeviceSettings = DeviceSettings(),
         now: @escaping @Sendable () -> Date = { Date() },
         pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -140,6 +142,7 @@ public final class AppModel {
         self.drafts = drafts
         self.restAlerts = restAlerts
         self.restActivities = restActivities
+        self.reviewWait = reviewWait
         self.deviceSettings = deviceSettings
         self.restLength = deviceSettings.restLength
         self.now = now
@@ -852,7 +855,10 @@ public final class AppModel {
         let session = sessionEpoch
         isAskingCoach = true
         coachReviewProblem = nil
+        let wait = reviewWait?.begin()
         let result = await coachCall { try await self.backend.coachReview(userId: $0) }
+        // Before any return below, so the screen can lock again whatever came back.
+        if let wait { reviewWait?.end(wait) }
         // The end of a session resets the flag, and the next session may be asking.
         guard session == sessionEpoch else { return }
         isAskingCoach = false

@@ -19,7 +19,7 @@ struct CoachTests {
 
     /// Signed-in user 7 with the coach's status loaded. After that, requests go to `answer`.
     func model(
-        _ server: StubServer, status: String = statusJSON(),
+        _ server: StubServer, status: String = statusJSON(), wait: FakeReviewWait? = nil,
         pause: @escaping @Sendable (Duration) async -> Void = { _ in }, then answer: @escaping @Sendable (RecordedRequest) -> StubResponse
     ) async -> AppModel {
         let now = Self.now
@@ -28,7 +28,7 @@ struct CoachTests {
                 : .json(200, #"{"biometricsComplete":true,"goalsComplete":true,"onboardingComplete":true}"#)
         }
         let store = InMemoryTokenStore(token: makeToken(userId: 7, expiresAt: now.addingTimeInterval(600)))
-        let model = AppModel(backend: server.backend(tokenStore: store), tokenStore: store, now: { now }, pause: pause)
+        let model = AppModel(backend: server.backend(tokenStore: store), tokenStore: store, reviewWait: wait, now: { now }, pause: pause)
         await model.start()
         await model.loadCoach()
         server.respond(answer)

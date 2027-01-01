@@ -128,6 +128,12 @@ struct LoadFailedView: View {
     }
 }
 
+/// Where Today can lead. Pushed by value, so the screen stays up when Today
+/// redraws under it, as when a workout starts or a reload fails.
+private enum TodayRoute: Hashable {
+    case coach
+}
+
 /// The workout in progress when there is one, otherwise what to train next.
 struct TodayView: View {
     @Environment(AppModel.self) private var model
@@ -157,6 +163,11 @@ struct TodayView: View {
             // when it ends.
             .motion(value: model.activeSession?.id)
             .navigationTitle(model.activeSession == nil ? "Today" : "Workout")
+            .navigationDestination(for: TodayRoute.self) { route in
+                switch route {
+                case .coach: CoachView()
+                }
+            }
         }
         .task { await load() }
     }
@@ -180,6 +191,13 @@ struct TodayView: View {
         .accessibilityIdentifier("startEmptyWorkout")
     }
 
+    /// The way to the coach from the states of Today that have no list.
+    private var coachLink: some View {
+        NavigationLink("Coach", value: TodayRoute.coach)
+            .secondaryAction()
+            .accessibilityIdentifier("coach")
+    }
+
     /// The day the Start button trains: the picked day, else the rotation's.
     private func shownDay(_ next: NextLift, rotationDay: WorkoutPlanDay) -> (day: WorkoutPlanDay, number: Int) {
         let days = model.activePlanDays
@@ -198,6 +216,7 @@ struct TodayView: View {
                 Text("Choose a plan in the Plans tab to see what to train, or start an empty workout.")
             } actions: {
                 emptyStartButton
+                coachLink
             }
         } else if let rotationDay = next.day {
             let shown = shownDay(next, rotationDay: rotationDay)
@@ -211,6 +230,18 @@ struct TodayView: View {
                         Text("You have already trained today. This is the next session.")
                             .accessibilityIdentifier("trainedToday")
                     }
+                }
+
+                Section {
+                    NavigationLink(value: TodayRoute.coach) {
+                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                            Text("Coach")
+                            Text("An AI review of your recent training")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                    .accessibilityIdentifier("coach")
                 }
 
                 LabeledSection("Exercises") {
@@ -274,11 +305,13 @@ struct TodayView: View {
             .onChange(of: next) { pickedDay = nil }
             .refreshable { await load() }
         } else {
-            ContentUnavailableView(
-                "Nothing to train",
-                systemImage: "calendar.badge.exclamationmark",
-                description: Text("\(next.planName ?? "The active plan") has no days yet.")
-            )
+            ContentUnavailableView {
+                Label("Nothing to train", systemImage: "calendar.badge.exclamationmark")
+            } description: {
+                Text("\(next.planName ?? "The active plan") has no days yet.")
+            } actions: {
+                coachLink
+            }
         }
     }
 }
@@ -558,7 +591,7 @@ private struct AccountView: View {
                     }
                     .accessibilityIdentifier("settings")
                 } footer: {
-                    Text("Units, rest timer and body measures.")
+                    Text("Units, rest timer, coach and body measures.")
                 }
 
                 Section {
