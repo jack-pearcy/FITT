@@ -32,6 +32,9 @@ jobs:
     # protection rule on that environment is what pauses the job for approval
     # before any of the steps below run.
     environment: production
+    # Waiting for approval does not count against this. The SSH step has its
+    # own 15 minute limit inside it.
+    timeout-minutes: 25
     # The run-scoped token needs read access to the packages to pull them.
     permissions:
       contents: read
@@ -68,9 +71,9 @@ jobs:
       # SHA: a commit that is not in main's history is refused here, before the
       # server is touched.
       #
-      # Both files travel to the server as base64 in environment variables. That
-      # keeps the SSH step to the one action already trusted with the key, and
-      # base64 has no character a shell would read as anything but text.
+      # Both files travel to the server as base64 in environment variables, which
+      # the SSH step writes into the script it sends on stdin. Base64 has no
+      # character a shell would read as anything but text.
       - name: Pack the compose file and the deploy script
         env:
           IMAGE_TAG: ${{ github.event.inputs.image_tag }}
@@ -94,30 +97,66 @@ jobs:
       # GHCR auth uses the token GitHub mints for this run, passed in over SSH
       # as an env var. The server stores no standing registry credential; the
       # login lasts only as long as the deploy.
+      #
+      # This uses the OpenSSH client already on the runner, not a third-party
+      # action. A SHA pin on such an action does not pin a binary it downloads
+      # at run time, and that binary would hold the production key.
+      #
+      # The host key is pinned. DEPLOY_KNOWN_HOSTS holds the server's
+      # known_hosts line, checked against the fingerprint read on the server
+      # console, and StrictHostKeyChecking=yes refuses any other key.
+      #
+      # Every value goes to the server inside remote.sh on stdin, as quoted
+      # export lines, so none of them is on a command line or in the log.
       - name: Deploy over SSH
-        # Pinned to the v1.2.5 commit, not the @v1 tag, same rule as the other actions.
-        # This step holds the production SSH key, so it matters most.
-        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2  # v1.2.5
         env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_ACTOR: ${{ github.actor }}
           IMAGE_TAG: ${{ github.event.inputs.image_tag }}
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          # Pass the env vars above into the remote shell session.
-          envs: GHCR_TOKEN,GHCR_ACTOR,IMAGE_TAG,COMPOSE_FILE_B64,DEPLOY_SCRIPT_B64,BACKUP_SCRIPT_B64
+        run: |
+          if [[ -z "${DEPLOY_KNOWN_HOSTS}" ]]; then
+            echo "DEPLOY_KNOWN_HOSTS is empty, refusing to connect to an unpinned host" >&2
+            exit 1
+          fi
+          umask 077
+          key="${RUNNER_TEMP}/deploy_key"
+          known_hosts="${RUNNER_TEMP}/known_hosts"
+          remote="${RUNNER_TEMP}/remote.sh"
+          install -m 600 /dev/null "${key}"
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${key}"
+          printf '%s\n' "${DEPLOY_KNOWN_HOSTS}" > "${known_hosts}"
+          {
+            for name in GHCR_TOKEN GHCR_ACTOR IMAGE_TAG COMPOSE_FILE_B64 DEPLOY_SCRIPT_B64 BACKUP_SCRIPT_B64; do
+              printf 'export %s=%q\n' "${name}" "${!name}"
+            done
+            cat <<'REMOTE'
+          set -e
+          cd /opt/fitt
+          umask 077
+          printf '%s' "${COMPOSE_FILE_B64}" | base64 -d > docker-compose.prod.yml.new
+          printf '%s' "${DEPLOY_SCRIPT_B64}" | base64 -d > deploy.sh
+          # Kept current by every deploy. It only runs from the server's own
+          # nightly schedule, never from here.
+          printf '%s' "${BACKUP_SCRIPT_B64}" | base64 -d > backup-offsite.sh
+          export GHCR_TOKEN GHCR_ACTOR IMAGE_TAG
+          bash deploy.sh
+          REMOTE
+          } > "${remote}"
           # The dump and the health wait can take a few minutes between them.
-          command_timeout: 15m
-          script: |
-            set -e
-            cd /opt/fitt
-            umask 077
-            printf '%s' "${COMPOSE_FILE_B64}" | base64 -d > docker-compose.prod.yml.new
-            printf '%s' "${DEPLOY_SCRIPT_B64}" | base64 -d > deploy.sh
-            # Kept current by every deploy. It only runs from the server's own
-            # nightly schedule, never from here.
-            printf '%s' "${BACKUP_SCRIPT_B64}" | base64 -d > backup-offsite.sh
-            export GHCR_TOKEN GHCR_ACTOR IMAGE_TAG
-            bash deploy.sh
+          timeout 15m ssh -i "${key}" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="${known_hosts}" \
+            -o ServerAliveInterval=30 \
+            "${DEPLOY_USER}@${DEPLOY_HOST}" bash -s < "${remote}"
+
+      # The key, the pinned host key and the script holding the registry token
+      # are removed whether the deploy passed, failed or was cancelled.
+      - name: Remove the SSH key and the remote script
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/deploy_key" "${RUNNER_TEMP}/known_hosts" "${RUNNER_TEMP}/remote.sh"
