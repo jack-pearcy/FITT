@@ -1,9 +1,9 @@
-package com.fitt.workouts.dto;
+package com.fitt.shared.dto;
 
 import java.util.Locale;
 
-// The id a client makes for a start, an added exercise or a logged set, and sends
-// again on every retry of that one action. A UUID in its usual 36 character form.
+// The id a client makes for one action, such as a logged set or a food entry, and
+// sends again on every retry of it. A UUID in its usual 36 character form.
 public final class ClientIds {
 
     public static final String PATTERN =

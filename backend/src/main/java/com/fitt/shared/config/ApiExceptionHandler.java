@@ -7,6 +7,8 @@ import com.fitt.workouts.service.exception.WorkoutSessionNotFoundException;
 import com.fitt.workouts.service.exception.ExerciseInUseException;
 import com.fitt.workouts.service.exception.OpenSessionExistsException;
 import com.fitt.measurements.service.exception.BodyWeightEntryNotFoundException;
+import com.fitt.nutrition.units.FoodNotFoundException;
+import com.fitt.nutrition.units.InvalidAmountException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -164,6 +166,22 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(
                 HttpStatus.NOT_FOUND, ex.getMessage());
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(problemDetail);
+    }
+
+    @ExceptionHandler(FoodNotFoundException.class)
+    public ResponseEntity<ProblemDetail> handleFoodNotFound(FoodNotFoundException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+        problem.setTitle("Food Not Found");
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(problem);
+    }
+
+    // 400 under the field, for an amount or unit that does not fit the food.
+    @ExceptionHandler(InvalidAmountException.class)
+    public ResponseEntity<ProblemDetail> handleInvalidAmount(InvalidAmountException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Validation failed");
+        problem.setTitle("Bad Request");
+        problem.setProperty("errors", Map.of(ex.getField(), ex.getMessage()));
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(problem);
     }
 
     @ExceptionHandler(BiometricsNotFoundException.class)

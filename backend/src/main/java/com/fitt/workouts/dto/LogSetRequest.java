@@ -1,5 +1,6 @@
 package com.fitt.workouts.dto;
 
+import com.fitt.shared.dto.ClientIds;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;

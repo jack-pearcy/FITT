@@ -1,11 +1,16 @@
 package com.fitt.shared.config;
 
+import com.fitt.nutrition.units.FoodNotFoundException;
+import com.fitt.nutrition.units.InvalidAmountException;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +21,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -42,6 +48,25 @@ class ApiExceptionHandlerTest {
         ConstraintViolationException hibernate = new ConstraintViolationException(
                 "could not execute statement [" + driverMessage + "]", driver, constraintName);
         return new DataIntegrityViolationException(hibernate.getMessage(), hibernate);
+    }
+
+    @Test
+    void unknownFood_answers404() {
+        ResponseEntity<ProblemDetail> answer = handler.handleFoodNotFound(new FoodNotFoundException());
+
+        assertThat(answer.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(answer.getBody().getTitle()).isEqualTo("Food Not Found");
+        assertThat(answer.getBody().getDetail()).isEqualTo("Food not found");
+    }
+
+    @Test
+    void amountThatDoesNotFit_answers400UnderItsField() {
+        ResponseEntity<ProblemDetail> answer =
+                handler.handleInvalidAmount(new InvalidAmountException("unit", "This food cannot be entered in CUP"));
+
+        assertThat(answer.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(answer.getBody().getProperties())
+                .containsEntry("errors", Map.of("unit", "This food cannot be entered in CUP"));
     }
 
     @Test

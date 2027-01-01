@@ -2,7 +2,7 @@ package com.fitt.workouts.service;
 
 import com.fitt.workouts.domain.MuscleGroup;
 import com.fitt.workouts.dto.AddExerciseEntryRequest;
-import com.fitt.workouts.dto.ClientIds;
+import com.fitt.shared.dto.ClientIds;
 import com.fitt.workouts.dto.CreateWorkoutSessionRequest;
 import com.fitt.workouts.dto.DeviceTimes;
 import com.fitt.workouts.dto.ExerciseEntryResponse;

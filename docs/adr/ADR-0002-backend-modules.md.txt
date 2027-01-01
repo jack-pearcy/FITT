@@ -1,7 +1,8 @@
 # ADR-0002: Backend Domain Modules for FITT
 
 Status: Accepted  
-Date: 2025-12-23
+Date: 2025-12-23  
+Amended: 2027-01-01 by ADR-0004, which gives food and meals to Nutrition
 
 ## Decision
 
@@ -68,11 +69,13 @@ Does not own:
 Owns:
 - Calorie targets and recommendations
 - Goal-based calorie logic (cut, maintain, bulk)
+- Foods, food units and nutrient math (since ADR-0004)
+- The food diary, saved meals and recipes (since ADR-0004)
+- Barcode lookup (since ADR-0004)
 
 Does not own:
-- Food databases
-- Barcode scanning
-- Meal-level tracking
+- The stored calorie goal, which stays in Identity with the rest of the goal
+- Body weight, which stays in Measurements
 
 ## Dependency Rules
 
