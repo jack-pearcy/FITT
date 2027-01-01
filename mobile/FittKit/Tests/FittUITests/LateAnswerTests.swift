@@ -54,6 +54,12 @@ struct ModelState: Equatable {
     let goals: Goals?
     let weightEntries: [BodyWeightEntry]?
     let weightAverage: Decimal?
+    let coachStatus: CoachStatus?
+    let coachRetryAt: Date?
+    let coachReview: CoachReview?
+    let isAskingCoach: Bool
+    let coachReviewProblem: String?
+    let coachProblem: CoachProblem?
     let errorMessage: String?
     let fieldErrors: [String: String]
     let isWorking: Bool
@@ -74,6 +80,12 @@ struct ModelState: Equatable {
         goals = model.goals
         weightEntries = model.weightEntries
         weightAverage = model.weightAverage
+        coachStatus = model.coachStatus
+        coachRetryAt = model.coachRetryAt
+        coachReview = model.coachReview
+        isAskingCoach = model.isAskingCoach
+        coachReviewProblem = model.coachReviewProblem
+        coachProblem = model.coachProblem
         errorMessage = model.errorMessage
         fieldErrors = model.fieldErrors
         isWorking = model.isWorking
@@ -87,6 +99,7 @@ final class HeldNotes {
     var requests = 0
     var wasWorking: Bool?
     var next: Task<Void, Never>?
+    var hasEnded = false
 }
 
 @Suite("Answers that land after the session ended")
@@ -123,6 +136,13 @@ struct LateAnswerTests {
         #"{"id":\#(id),"loggedAt":"2027-01-14","weight":\#(weight),"createdAt":"2026-11-16T05:20:32Z"}"#
     }
 
+    /// User 7 has two reviews left. User 8 has none, and a time when one comes back.
+    nonisolated private static func coach(first: Bool) -> String {
+        #"{"available":true,"consentGranted":true,"consentVersion":1,"reviewsLeft":\#(first ? 2 : 0),"dailyLimit":5,"retryAfterSeconds":\#(first ? 0 : 600)}"#
+    }
+
+    nonisolated private static let lastReview = #"{"review":"Mine","sessionsReviewed":3,"reviewsLeft":0}"#
+
     /// The answer to any request that is not held. User 7 and user 8 get
     /// different data on every route, so one landing in the other's state shows.
     nonisolated private static func canned(_ request: RecordedRequest, openWorkout: Bool) -> StubResponse {
@@ -156,11 +176,14 @@ struct LateAnswerTests {
         if path.hasSuffix("/measurements/weight") {
             return .json(200, first ? "[\(weight(id: 3, weight: "80.0"))]" : "[\(weight(id: 3, weight: "90.0"))]")
         }
+        if path.hasSuffix("/coach") { return .json(200, coach(first: first)) }
         return StubResponse(status: 404)
     }
 
     /// The route user 8's own held write uses in the `isWorking` tests.
     nonisolated private static let nextUserWrite = "DELETE /api/users/8/workout-plans/9"
+    /// User 8's own review, held by the same gate.
+    nonisolated private static let nextUserReview = "POST /api/users/8/coach/review"
 
     private static func loadEverything(_ model: AppModel) async {
         await model.loadExercises()
@@ -170,6 +193,7 @@ struct LateAnswerTests {
         await model.loadNextLift()
         await model.loadGoals()
         await model.loadWeightLog()
+        await model.loadCoach()
     }
 
     /// The user signs out and another one signs in on the same phone.
@@ -198,6 +222,11 @@ struct LateAnswerTests {
             if request.path.hasSuffix("/auth/login") { return .json(200, #"{"token":"\#(other)","refreshToken":"refresh-8"}"#) }
             if call == Self.nextUserWrite {
                 var answer = StubResponse(status: 204)
+                answer.before = { await gate.wait() }
+                return answer
+            }
+            if call == Self.nextUserReview {
+                var answer = StubResponse.json(200, #"{"review":"Theirs","sessionsReviewed":1,"reviewsLeft":0}"#)
                 answer.before = { await gate.wait() }
                 return answer
             }
@@ -323,6 +352,13 @@ struct LateAnswerTests {
             name: "refreshOnboarding", held: "GET /api/users/7/identity/onboarding/status",
             body: #"{"biometricsComplete":true,"goalsComplete":false,"onboardingComplete":false,"unitsPreference":"IMPERIAL"}"#
         ) { await $0.refreshOnboarding() },
+        LateCall(name: "loadCoach", held: "GET /api/users/7/coach", body: coach(first: true)) { await $0.loadCoach() },
+        LateCall(name: "setCoachConsent", held: "DELETE /api/users/7/coach/consent", status: 204) {
+            await $0.setCoachConsent(false)
+        },
+        // The last review of the day: the call goes on to read the status.
+        LateCall(name: "askCoach", held: "POST /api/users/7/coach/review", body: lastReview) { await $0.askCoach() },
+        LateCall(name: "askCoach, failed", held: "POST /api/users/7/coach/review", status: 500) { await $0.askCoach() },
     ]
 
     /// Calls that had a check of their own, with no test that failed without it.
@@ -448,6 +484,36 @@ struct LateAnswerTests {
         await notes.next?.value
 
         #expect(!model.isWorking)
+    }
+
+    @Test("a review from the old session does not end the wait of the next user's own review")
+    func staleReviewLeavesTheNextOneAlone() async {
+        let notes = HeldNotes()
+        let gate = Gate()
+        let late = LateCall(name: "askCoach", held: "POST /api/users/7/coach/review", body: Self.lastReview) { await $0.askCoach() }
+
+        let (model, _) = await run(late, gate: gate) { model, server in
+            await Self.switchUser(model)
+            await model.loadCoach()
+            notes.next = Task {
+                await model.askCoach()
+                notes.hasEnded = true
+            }
+            // Stops as well when the review ends without being sent, which the checks below then show.
+            while !notes.hasEnded, !server.requests.contains(where: { "\($0.method) \($0.path)" == Self.nextUserReview }) {
+                await Task.yield()
+            }
+        }
+
+        #expect(model.phase == .signedIn(userId: 8))
+        #expect(model.isAskingCoach)
+        #expect(model.coachReview == nil)
+
+        gate.open()
+        await notes.next?.value
+
+        #expect(!model.isAskingCoach)
+        #expect(model.coachReview?.review == "Theirs")
     }
 
     @Test("sign-out ends the work in progress, so a call still out cannot block the sign-in screen", arguments: working)

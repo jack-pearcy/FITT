@@ -7,9 +7,15 @@ struct StubResponse: Sendable {
     var status: Int
     var headers: [String: String] = [:]
     var body: String = ""
+    /// When set, the request fails with this and no answer arrives.
+    var failure: URLError.Code?
     /// When set, the answer is held back until this has run, so a test can
     /// send and finish another request while this one is still out.
     var before: (@MainActor @Sendable () async -> Void)?
+
+    static func failing(_ code: URLError.Code) -> StubResponse {
+        StubResponse(status: 0, failure: code)
+    }
 
     static func json(_ status: Int, _ body: String) -> StubResponse {
         StubResponse(status: status, headers: ["Content-Type": "application/json"], body: body)
@@ -24,6 +30,8 @@ struct RecordedRequest: Sendable {
     let query: String?
     let headers: [String: String]
     let body: Data
+    /// How long the app would have waited for the answer.
+    let timeout: TimeInterval
 }
 
 /// Stands in for the FITT API. Each test gets its own host name, so tests can run
@@ -78,7 +86,8 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
             path: url.path(),
             query: url.query(),
             headers: request.allHTTPHeaderFields ?? [:],
-            body: Self.body(of: request)
+            body: Self.body(of: request),
+            timeout: request.timeoutInterval
         )
         let handler = Self.state.withLock { state in
             state.requests[host, default: []].append(recorded)
@@ -99,6 +108,10 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     }
 
     private func answer(_ stub: StubResponse, url: URL) {
+        if let failure = stub.failure {
+            client?.urlProtocol(self, didFailWithError: URLError(failure))
+            return
+        }
         let response = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: "HTTP/1.1", headerFields: stub.headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(stub.body.utf8))

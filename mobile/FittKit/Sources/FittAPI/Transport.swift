@@ -8,12 +8,15 @@ struct Transport: Sendable {
     let session: URLSession
 
     /// Returns the body of a 2xx response. Anything else throws a `BackendError`.
+    /// A `paid` call costs money once it is sent. It waits longer for its answer,
+    /// and one that never reached the server throws `notSent`, not `transport`.
     func send(
         _ method: String,
         _ path: String,
         query: [URLQueryItem] = [],
         body: Data?,
-        accessToken: String?
+        accessToken: String?,
+        paid: Bool = false
     ) async throws -> Data {
         // Query items are added separately: a "?" inside the path would be percent-encoded.
         var url = config.baseURL.appending(path: path)
@@ -22,6 +25,9 @@ struct Transport: Sendable {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        if paid {
+            request.timeoutInterval = Self.paidTimeout
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         // The server logs this id with every line it writes for the request.
         request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Request-ID")
@@ -39,7 +45,7 @@ struct Transport: Sendable {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw BackendError.transport
+            throw paid && Self.neverConnected(error) ? BackendError.notSent : .transport
         }
         guard let http = response as? HTTPURLResponse else { throw BackendError.transport }
 
@@ -47,6 +53,22 @@ struct Transport: Sendable {
             throw Self.error(status: http.statusCode, headers: http, body: data)
         }
         return data
+    }
+
+    /// The server gives the model 60 seconds. The app has to wait longer than
+    /// that, or it hangs up while the answer is on its way.
+    private static let paidTimeout: TimeInterval = 90
+
+    /// True only for failures that come before a connection exists. A timeout or
+    /// a lost connection says nothing about what the server already did.
+    private static func neverConnected(_ error: any Error) -> Bool {
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+             .internationalRoamingOff, .dataNotAllowed, .callIsActive:
+            true
+        default:
+            false
+        }
     }
 
     private static func error(status: Int, headers: HTTPURLResponse, body: Data) -> BackendError {

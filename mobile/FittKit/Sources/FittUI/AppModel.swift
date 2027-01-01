@@ -81,6 +81,26 @@ public final class AppModel {
     /// The exercise library. Nil until loaded.
     public private(set) var exercises: [Exercise]?
 
+    /// Whether the coach can be asked, and how many reviews are left. Nil until loaded.
+    public private(set) var coachStatus: CoachStatus?
+    /// When a used review comes back. Nil while there are reviews left.
+    public private(set) var coachRetryAt: Date?
+    /// The last review. Kept in memory only, so it is gone when the app closes.
+    public private(set) var coachReview: CoachReview?
+    /// True while a review is out, which can take a minute. Kept apart from
+    /// `isWorking`, so the wait does not stop the user from starting a workout.
+    public private(set) var isAskingCoach = false
+    /// Why the last review failed. The coach keeps its messages apart from
+    /// `errorMessage`: a review can fail when another screen is already up.
+    public private(set) var coachReviewProblem: String?
+    /// True when `coachReviewProblem` came from a 429.
+    @ObservationIgnored private var coachReviewWasLimited = false
+    /// Why the coach's status could not be read, or the agreement not changed.
+    public private(set) var coachProblem: CoachProblem?
+    /// Goes up with each review answered and each change to the agreement, so a
+    /// status read that was sent before it can be told apart.
+    @ObservationIgnored private var coachChanges = 0
+
     public var onboardingComplete: Bool? { onboarding?.onboardingComplete }
 
     private let backend: Backend
@@ -352,6 +372,12 @@ public final class AppModel {
         units = .metric
         biometrics = nil
         hasNoBiometrics = false
+        coachStatus = nil
+        coachRetryAt = nil
+        coachReview = nil
+        isAskingCoach = false
+        coachReviewProblem = nil
+        coachProblem = nil
         phase = .signedOut
         return forgotten
     }
@@ -733,6 +759,189 @@ public final class AppModel {
         }
         guard deleted, session == sessionEpoch else { return }
         await loadWeightLog()
+    }
+
+    // MARK: Coach
+
+    public func loadCoach() async {
+        let changes = coachChanges
+        let result = await coachCall { try await self.backend.coachStatus(userId: $0) }
+        // Dropped if a review or a change to the agreement landed while the read
+        // was out: it may be older than what is shown, and would undo it here.
+        guard changes == coachChanges else { return }
+        switch result {
+        case .success(let status)?:
+            coachStatus = status
+            coachRetryAt = status.retryAfterSeconds > 0 ? now().addingTimeInterval(TimeInterval(status.retryAfterSeconds)) : nil
+            coachProblem = nil
+        case .failure(let error)?:
+            coachProblem = Self.coachProblem(error)
+        case nil:
+            break
+        }
+    }
+
+    /// Reads the status again when the time shown for the next review comes, so
+    /// the button works again on a screen that stayed open.
+    public func waitForCoachRetry() async {
+        guard let retryAt = coachRetryAt else { return }
+        var wait = Duration.seconds(max(0, retryAt.timeIntervalSince(now())))
+        repeat {
+            await pause(wait)
+            // Another read may have moved the time, or the session may have ended.
+            guard !Task.isCancelled, coachRetryAt == retryAt else { return }
+            await loadCoach()
+            // The time stays when the read failed. It is tried again, but not faster.
+            wait = .seconds(60)
+        } while coachRetryAt == retryAt
+        // The message told the user to wait for this moment. Any other stays.
+        if coachReviewWasLimited, let status = coachStatus, status.reviewsLeft > 0 {
+            coachReviewProblem = nil
+        }
+    }
+
+    /// Reads the workouts again when none were finished the last time: one may
+    /// have been finished on the watch since. A failure keeps the page as it is.
+    public func reloadEmptyHistory() async {
+        guard case .signedIn(let userId) = phase, history?.isEmpty == true else { return }
+        let session = sessionEpoch
+        guard let sessions = try? await backend.sessions(userId: userId),
+              session == sessionEpoch, history?.isEmpty == true else { return }
+        history = SessionHistory.finished(sessions)
+    }
+
+    /// Forgets why the last review failed, when its screen goes away. A review
+    /// still out keeps its place: its message is not there yet.
+    public func clearCoachReviewProblem() {
+        if !isAskingCoach { coachReviewProblem = nil }
+    }
+
+    /// Stores the user's agreement on the server, or takes it back. Taking it
+    /// back also removes the review on screen.
+    public func setCoachConsent(_ granted: Bool) async {
+        guard case .signedIn = phase, !isWorking else { return }
+        let epoch = startWorking()
+        defer { stopWorking(epoch) }
+        coachProblem = nil
+        let result = await coachCall { userId in
+            if granted {
+                try await self.backend.grantCoachConsent(version: CoachConsent.version, userId: userId)
+            } else {
+                try await self.backend.withdrawCoachConsent(userId: userId)
+            }
+        }
+        switch result {
+        case .success?:
+            coachChanges += 1
+            coachStatus?.consentGranted = granted
+            coachReviewProblem = nil
+            if !granted { coachReview = nil }
+        case .failure(let error)?:
+            coachProblem = Self.coachProblem(error)
+            // The app has an older wording. The status then shows the update page.
+            if Self.problemCode(error) == CoachConsent.versionCode { await loadCoach() }
+        case nil:
+            break
+        }
+    }
+
+    /// Asks for one review. Each is a paid call and uses up one of the user's
+    /// reviews, so only a tap sends it: a failure is shown and never retried here.
+    public func askCoach() async {
+        guard case .signedIn = phase, !isAskingCoach else { return }
+        let session = sessionEpoch
+        isAskingCoach = true
+        coachReviewProblem = nil
+        let result = await coachCall { try await self.backend.coachReview(userId: $0) }
+        // The end of a session resets the flag, and the next session may be asking.
+        guard session == sessionEpoch else { return }
+        isAskingCoach = false
+        switch result {
+        case .success(let review)?:
+            coachChanges += 1
+            coachStatus?.reviewsLeft = review.reviewsLeft
+            // Not shown to a user who took the agreement back while it was out.
+            if coachStatus?.consentGranted == true { coachReview = review }
+            // The answer does not say when the next review comes back.
+            if review.reviewsLeft == 0 { await loadCoach() }
+        case .failure(let error)?:
+            if Self.problemCode(error) == CoachConsent.requiredCode {
+                // Taken back on another device, or given to an older wording. The
+                // status knows which, and the page it leads to is the message.
+                coachChanges += 1
+                coachStatus?.consentGranted = false
+                coachReview = nil
+                await loadCoach()
+                return
+            }
+            coachReviewProblem = coachReviewMessage(error)
+            coachReviewWasLimited = if case .rateLimited? = error as? BackendError { true } else { false }
+            // A review that failed may still have been counted. The server knows.
+            await loadCoach()
+        case nil:
+            break
+        }
+    }
+
+    /// Runs one coach call for the signed-in user. Nil when nobody is waiting for
+    /// the answer: the session ended while it was out, or its screen went away.
+    private func coachCall<Answer>(_ call: (Int64) async throws -> Answer) async -> Result<Answer, any Error>? {
+        guard case .signedIn(let userId) = phase else { return nil }
+        let session = sessionEpoch
+        do {
+            let answer = try await call(userId)
+            return session == sessionEpoch ? .success(answer) : nil
+        } catch {
+            guard session == sessionEpoch else { return nil }
+            switch error as? BackendError {
+            case .transport where Task.isCancelled:
+                return nil
+            case .unauthorized:
+                show(.unauthorized, duringSignIn: false, session: session)
+                return nil
+            default:
+                return .failure(error)
+            }
+        }
+    }
+
+    private static func problemCode(_ error: any Error) -> String? {
+        guard case .problem(_, let problem)? = error as? BackendError else { return nil }
+        return problem.code
+    }
+
+    private static func coachProblem(_ error: any Error) -> CoachProblem {
+        switch error as? BackendError {
+        case .transport:
+            CoachProblem(message: "Cannot reach the server. Check the connection.", isOffline: true)
+        case .problem(_, let problem):
+            CoachProblem(message: problem.detail ?? "The request was rejected.")
+        default:
+            CoachProblem(message: "Something went wrong. Try again.")
+        }
+    }
+
+    private func coachReviewMessage(_ error: any Error) -> String {
+        switch error as? BackendError {
+        case .transport:
+            "No answer came back. The review may still have been counted."
+        case .notSent:
+            "The coach could not be reached. No review was used. Check the connection, then try again."
+        case .rateLimited(let seconds?):
+            "The coach cannot give a review now. Try again after \(CoachStatus.timeText(now().addingTimeInterval(TimeInterval(seconds))))."
+        case .rateLimited(nil):
+            "The coach cannot give a review now. Try again later."
+        case .problem(502, let problem) where problem.detail != nil:
+            // The model failed. The server counts a review just before it asks the model.
+            "\(Self.coachProblem(error).message). The review was counted."
+        case .problem(503, let problem) where problem.detail != nil:
+            // The coach is switched off, which the server answers before it counts.
+            Self.coachProblem(error).message
+        case .problem(500..., _), .unexpectedStatus(500...), .undecodableResponse:
+            "The coach gave no usable answer. The review may still have been counted."
+        default:
+            Self.coachProblem(error).message
+        }
     }
 
     // MARK: Workout in progress
@@ -1400,7 +1609,7 @@ public final class AppModel {
         case .problem(_, let problem):
             fieldErrors = problem.fieldErrors
             errorMessage = problem.fieldErrors.isEmpty ? (problem.detail ?? "The request was rejected.") : nil
-        case .transport:
+        case .transport, .notSent:
             errorMessage = "Cannot reach the server. Check the connection."
             isOffline = true
         case .unexpectedStatus, .undecodableResponse:

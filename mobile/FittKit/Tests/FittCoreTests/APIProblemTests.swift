@@ -22,6 +22,12 @@ struct APIProblemTests {
         ])
     }
 
+    @Test("reads the reason from properties.code, with no field errors")
+    func readsCode() throws {
+        let problem = try decode(#"{"status":403,"detail":"Agree first","properties":{"code":"COACH_CONSENT_REQUIRED"}}"#)
+        #expect(problem == APIProblem(status: 403, detail: "Agree first", code: "COACH_CONSENT_REQUIRED"))
+    }
+
     @Test("decodes a problem without properties")
     func decodesWithoutProperties() throws {
         let problem = try decode(#"{"type":"about:blank","title":"Conflict","status":409,"detail":"Email already registered"}"#)
