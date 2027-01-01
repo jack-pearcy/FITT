@@ -83,5 +83,14 @@ class MigratedSchemaIntegrationTest {
                 + " and index_name = 'uk_coach_consents_owner' and column_name = 'owner_user_id'"
                 + " and non_unique = 0", Integer.class);
         assertThat(consentKey).isEqualTo(1);
+
+        // V17's keys on the shared foods, and the two indexes the search reads.
+        // No entity names those, so nothing else would notice one was gone.
+        Integer foodKeys = jdbc.queryForObject("select count(distinct index_name) from information_schema.statistics"
+                + " where table_schema = database() and table_name = 'food_items'"
+                + " and ((non_unique = 0 and index_name in ('uk_food_items_key', 'uk_food_items_gtin'))"
+                + " or index_name = 'idx_food_items_kind_name'"
+                + " or (index_type = 'FULLTEXT' and index_name = 'ft_food_items_name'))", Integer.class);
+        assertThat(foodKeys).isEqualTo(4);
     }
 }
