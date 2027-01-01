@@ -1,15 +1,16 @@
 package com.fitt.workouts.controller;
 
+import com.fitt.shared.dto.SizeFirst;
 import com.fitt.workouts.dto.CreateWorkoutPlanRequest;
 import com.fitt.workouts.dto.UpdateWorkoutPlanRequest;
 import com.fitt.workouts.dto.WorkoutPlanResponse;
 import com.fitt.workouts.service.WorkoutPlanService;
-import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -30,7 +31,7 @@ public class WorkoutPlanController {
     @PostMapping
     public ResponseEntity<WorkoutPlanResponse> createPlan(
             @PathVariable Long userId,
-            @Valid @RequestBody CreateWorkoutPlanRequest request,
+            @Validated(SizeFirst.class) @RequestBody CreateWorkoutPlanRequest request,
             @AuthenticationPrincipal Jwt jwt
     ) {
         enforceOwnership(userId, currentUserId(jwt));
@@ -74,7 +75,7 @@ public class WorkoutPlanController {
     public WorkoutPlanResponse updatePlan(
             @PathVariable Long userId,
             @PathVariable Long planId,
-            @Valid @RequestBody UpdateWorkoutPlanRequest request,
+            @Validated(SizeFirst.class) @RequestBody UpdateWorkoutPlanRequest request,
             @AuthenticationPrincipal Jwt jwt
     ) {
         enforceOwnership(userId, currentUserId(jwt));
