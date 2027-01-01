@@ -150,19 +150,31 @@ esac
 exit 0
 EOF
 # The notice hooks write one line per call, so a count of lines is a count of calls.
+# They also print to both streams, as a real hook can. None of that may reach the log.
 cat > "$STUB/bin/notice" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB/notices"
+echo "marker-hook-stdout"
+echo "marker-hook-stderr" >&2
 EOF
 cat > "$STUB/bin/notice-broken" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB/notices"
+echo "marker-hook-stdout"
+echo "marker-hook-stderr" >&2
 exit 7
 EOF
 chmod +x "$STUB/bin/"*
 export STUB
 STAMP="$STUB/backups/offsite-last-success"
 notice_count() { if [ -f "$STUB/notices" ]; then wc -l < "$STUB/notices" | tr -d ' '; else echo 0; fi; }
+# Checks the last run's log. The hook's command line may hold a private address,
+# and the hook may print it.
+expect_quiet_log() {
+    grep -q "marker-hook-command" "$STUB/notices" 2>/dev/null && ok "the hook got the rest of its command line" || fail "the hook did not get the rest of its command line"
+    grep -q "marker-hook-stdout\|marker-hook-stderr" "$STUB/run.log" && fail "the log holds the hook's output" || ok "the log holds none of the hook's output"
+    grep -q "marker-hook-command" "$STUB/run.log" && fail "the log holds the hook's command" || ok "the log does not hold the hook's command"
+}
 # Runs the script against the stand-ins. Arguments are extra settings for the run.
 stub_run() {
     env PATH="$STUB/bin:$PATH" BACKUP_DIR="$STUB/backups" BACKUP_REMOTE="sealed:nightly" "$@" \
@@ -171,18 +183,22 @@ stub_run() {
 
 echo "--- 10. a failed upload runs the notice hook once and writes no stamp"
 rm -f "$STUB/notices" "$STAMP"
-stub_run STUB_UPLOAD=fail BACKUP_NOTIFY_CMD="$STUB/bin/notice"
+stub_run STUB_UPLOAD=fail BACKUP_NOTIFY_CMD="$STUB/bin/notice marker-hook-command"
 expect_rc "the run fails" 1 $?
 [ "$(notice_count)" = "1" ] && ok "the hook ran exactly once" || fail "the hook ran $(notice_count) times"
 grep -q "failed" "$STUB/notices" 2>/dev/null && ok "the notice says the backup failed" || fail "the notice does not say the backup failed"
 grep -q "sealed\|$STUB" "$STUB/notices" 2>/dev/null && fail "the notice names the remote or a path" || ok "the notice names no remote and no path"
 [ -e "$STAMP" ] && fail "a stamp was written after a failed upload" || ok "no stamp was written"
+grep -q "The notice hook ran" "$STUB/run.log" && ok "the log says the hook ran" || fail "the log does not say the hook ran"
+expect_quiet_log
 
 echo "--- 11. a failing hook does not change the exit code"
 rm -f "$STUB/notices"
-stub_run STUB_UPLOAD=fail BACKUP_NOTIFY_CMD="$STUB/bin/notice-broken"
+stub_run STUB_UPLOAD=fail BACKUP_NOTIFY_CMD="$STUB/bin/notice-broken marker-hook-command"
 expect_rc "the failed upload still exits 1, not the hook's 7" 1 $?
 [ "$(notice_count)" = "1" ] && ok "the failing hook ran exactly once" || fail "the failing hook ran $(notice_count) times"
+grep -q "The notice hook failed with exit code 7" "$STUB/run.log" && ok "the log gives the hook's exit code" || fail "the log does not give the hook's exit code"
+expect_quiet_log
 rm -f "$STUB/notices"
 env PATH="$STUB/bin:$PATH" BACKUP_DIR="$STUB/backups" BACKUP_REMOTE="" BACKUP_NOTIFY_CMD="$STUB/bin/notice-broken" \
     bash deploy/backup-offsite.sh >/dev/null 2>&1
