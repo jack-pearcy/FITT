@@ -10,6 +10,7 @@ private enum FoodRoute: Hashable {
 /// One day of the food diary: what is left, and what was eaten at each meal.
 struct FoodView: View {
     @Environment(AppModel.self) private var model
+    @State private var adding: AddFoodTarget?
     private var food: FoodModel { model.food }
 
     var body: some View {
@@ -18,7 +19,7 @@ struct FoodView: View {
                 // One view for each day, so a new day slides in over the old one.
                 ZStack {
                     if let day = food.day {
-                        FoodDayView(day: day)
+                        FoodDayView(day: day) { adding = AddFoodTarget(meal: $0, date: day.date) }
                             .entrance(.opacity)
                     } else if let problem = food.problem {
                         Group {
@@ -67,10 +68,15 @@ struct FoodView: View {
                     } else if let problem = food.deleteProblem {
                         MessageBar(text: problem, action: "OK", identifier: "closeDeleteProblem") { food.closeDeleteProblem() }
                             .entrance(.move(edge: .bottom).combined(with: .opacity))
+                    } else if let problem = food.taps.problem {
+                        // From an Add Food sheet that was closed before the answer came.
+                        MessageBar(text: problem.message, action: "OK", identifier: "closeAddProblem") { food.closeAddProblem() }
+                            .entrance(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
                 .motion(value: food.undoable?.id)
                 .motion(value: food.deleteProblem)
+                .motion(value: food.taps.problem)
             }
             .onChange(of: food.undoable) { _, entry in
                 if let entry { say("\(entry.shortName) deleted. Undo is at the bottom of the screen.") }
@@ -78,11 +84,18 @@ struct FoodView: View {
             .onChange(of: food.deleteProblem) { _, problem in
                 if let problem { say(problem) }
             }
+            // Also while the sheet is open over this screen, which shows the same message.
+            .onChange(of: food.taps.problem) { _, problem in
+                if let problem { say(problem.message) }
+            }
             .navigationDestination(for: FoodRoute.self) { route in
                 switch route {
                 case .goals: GoalsFromFoodView()
                 }
             }
+            // Here and not on the day, which can be drawn again while it is open.
+            .sheet(item: $adding) { AddFoodView(food: food, target: $0) }
+            .onChange(of: adding) { _, target in food.isAdding = target != nil }
             .task(id: food.date) { await food.load() }
             .onDisappear { food.sendDelete() }
         }
@@ -132,9 +145,9 @@ private struct FoodDayView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     let day: DiaryDay
+    let add: (Meal) -> Void
 
     private var food: FoodModel { model.food }
-    private var loggedMeals: [DiaryDay.MealOfDay] { day.meals.filter { !$0.entries.isEmpty } }
 
     var body: some View {
         ThemedList {
@@ -159,15 +172,7 @@ private struct FoodDayView: View {
                 }
             }
 
-            if loggedMeals.isEmpty {
-                Section {
-                    Text("Nothing logged on this day.")
-                        .foregroundStyle(Theme.textSecondary)
-                        .accessibilityIdentifier("emptyDay")
-                }
-            }
-
-            ForEach(loggedMeals) { meal in
+            ForEach(day.meals) { meal in
                 Section {
                     ForEach(meal.entries) { entry in
                         EntryRow(entry: entry)
@@ -177,11 +182,17 @@ private struct FoodDayView: View {
                                     .tint(Theme.negative)
                             }
                     }
+                    Button("Add Food") { add(meal.meal) }
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .accessibilityLabel("Add food to \(meal.meal.name.lowercased())")
+                        .accessibilityIdentifier("addFood.\(meal.meal.rawValue)")
                 } header: {
                     HStack {
                         Text(meal.meal.name)
                         Spacer()
-                        Text("\(Nutrient.kcal.text(meal.totals.nutrients.kcal)) kcal").ticking()
+                        if !meal.entries.isEmpty {
+                            Text("\(Nutrient.kcal.text(meal.totals.nutrients.kcal)) kcal").ticking()
+                        }
                     }
                     .sectionLabel()
                     .accessibilityElement(children: .ignore)
@@ -190,13 +201,7 @@ private struct FoodDayView: View {
                 }
             }
 
-            if day.needsOpenFoodFactsCredit {
-                Text("Some of these foods come from Open Food Facts.")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .bareRow(shadow: false)
-            }
+            if day.needsOpenFoodFactsCredit { OpenFoodFactsCredit() }
         }
         // A deleted row closes, Undo opens it again, and the numbers roll.
         .motion(value: day)
@@ -316,8 +321,19 @@ private struct EntryRow: View {
     }
 }
 
-/// Floats over the day: a delete that can be taken back, or one that failed.
-private struct MessageBar: View {
+/// Their licence asks for the name beside their foods.
+struct OpenFoodFactsCredit: View {
+    var body: some View {
+        Text("Some of these foods come from Open Food Facts.")
+            .font(.footnote)
+            .foregroundStyle(Theme.textSecondary)
+            .frame(maxWidth: .infinity)
+            .bareRow(shadow: false)
+    }
+}
+
+/// Floats over a food screen: a delete that can be taken back, or what went wrong.
+struct MessageBar: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let text: String
     let action: String

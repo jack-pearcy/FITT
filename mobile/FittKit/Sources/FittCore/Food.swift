@@ -238,3 +238,31 @@ public struct FoodSummary: Decodable, Equatable, Identifiable, Sendable {
         self.kcalForDefault = kcalForDefault
     }
 }
+
+extension FoodSummary {
+    /// The parts a search result is shown in, in this order.
+    public enum Group: String, CaseIterable, Sendable {
+        case own = "My foods"
+        case plain = "Foods"
+        case brands = "Brands"
+    }
+
+    public var group: Group {
+        if source == "MINE" || source == "RECIPE" { return .own }
+        return brand == nil ? .plain : .brands
+    }
+
+    public var needsOpenFoodFactsCredit: Bool { source == "OPEN_FOOD_FACTS" }
+
+    /// "Brand name, 3 oz, 110 kcal"
+    public var detailText: String { Self.detail(brand, defaultAmount, kcalForDefault) }
+
+    static func detail(_ brand: String?, _ amount: FoodQuantity?, _ kcal: Decimal?) -> String {
+        [brand, amount?.text, kcal.map { "\(Nutrient.kcal.text($0)) kcal" }].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+extension FoodSuggestion {
+    /// "1 cup, 205 kcal". Only the brand, or nothing, for a food that was never logged.
+    public var detailText: String { FoodSummary.detail(brand, amount, kcal) }
+}
