@@ -46,8 +46,9 @@ struct FoodPickerTests {
     func waits() async {
         let picked = Locked<[Duration]>([])
         let bench = FoodBench { duration in
-            picked.withLock { $0.append(duration) }
-            try? await Task.sleep(for: .milliseconds(30))
+            let isFirst = picked.withLock { $0.append(duration); return $0.count == 1 }
+            // The typing goes on during the first wait, however slow this machine is.
+            while isFirst, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
         }
         bench.server.respond { _ in Self.found("rice") }
         let picker = FoodPicker(food: bench.model, meal: .lunch, date: bench.today)
