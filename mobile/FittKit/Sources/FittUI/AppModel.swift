@@ -1610,10 +1610,12 @@ public final class AppModel {
         haptics.play(.failed)
     }
 
+    /// Writes only what is set: every write redraws each view that shows errors,
+    /// and a ruler calls this for each mark that passes.
     public func clearErrors() {
-        errorMessage = nil
-        isOffline = false
-        fieldErrors = [:]
+        if errorMessage != nil { errorMessage = nil }
+        if isOffline { isOffline = false }
+        if !fieldErrors.isEmpty { fieldErrors = [:] }
     }
 
     private func authenticate(_ request: () async throws -> SessionTokens) async {
