@@ -73,6 +73,24 @@ public struct WorkoutSession: Decodable, Equatable, Identifiable, Sendable {
         exerciseEntries.sorted { ($0.orderIndex, $0.id) < ($1.orderIndex, $1.id) }
     }
 
+    /// The exercise being done: the one with the newest set, until it has exactly
+    /// the sets its plan asks for. Then it is the next one in order that still
+    /// needs sets. One set more than planned brings it back, as after warm-up sets.
+    /// `plannedSets` is nil for an exercise that is in no plan. It stays the one
+    /// being done until a set is logged somewhere else, and is next only while empty.
+    public func currentEntryId(plannedSets: (ExerciseEntry) -> Int?) -> Int64? {
+        let entries = orderedEntries
+        // The server numbers sets as they are saved, so the newest has the highest id.
+        let newest = entries.indices
+            .filter { !entries[$0].sets.isEmpty }
+            .max { (entries[$0].sets.map(\.id).max() ?? 0) < (entries[$1].sets.map(\.id).max() ?? 0) }
+        guard let newest else { return entries.first?.id }
+        if plannedSets(entries[newest]) != entries[newest].sets.count { return entries[newest].id }
+        let ahead = entries[newest...].dropFirst() + entries[..<newest]
+        let next = ahead.first { entry in plannedSets(entry).map { entry.sets.count < $0 } ?? entry.sets.isEmpty }
+        return (next ?? entries[newest]).id
+    }
+
     public var loggedSetCount: Int {
         exerciseEntries.reduce(0) { $0 + $1.sets.count }
     }

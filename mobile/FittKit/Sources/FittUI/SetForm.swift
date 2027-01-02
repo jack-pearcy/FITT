@@ -16,6 +16,8 @@ struct SetForm: View {
     let entry: ExerciseEntry
     let units: UnitsPreference
     let isWorking: Bool
+    /// Whether this is the exercise being done, which shows its loaded bar.
+    var isCurrent = true
     /// True for a moment after a set was saved: the button then shows a check.
     var justLogged = false
     let focus: FocusState<WorkoutField?>.Binding
@@ -41,6 +43,9 @@ struct SetForm: View {
                 field: WorkoutField(entryId: entry.id, name: "weight"),
                 step: plate.stepped
             )
+            if entry.exercise.usesBarbell {
+                BarView(load: PlateLoad(weight: DecimalInput.parse(draft.weight) ?? 0, units: units), isDrawn: isCurrent)
+            }
             // For VoiceOver the field above is the one control that moves the weight.
             RulerPicker(scale: .lifting(units: units), text: $draft.weight, spokenName: "Weight in \(units.weightName())")
                 .accessibilityHidden(true)
