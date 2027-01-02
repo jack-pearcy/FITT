@@ -48,6 +48,15 @@ struct MealDraftTests {
         #expect(typed.quantity == "100.123")
     }
 
+    @Test("units that divide evenly give round numbers", arguments: [(FoodUnit.tbsp, "40"), (.tsp, "120"), (.ml, "600"), (.l, "0.6"), (.g, "395")])
+    func roundNumbers(unit: FoodUnit, expected: String) {
+        var typed = amount(dec("2.5"), .cup)
+        typed.choose(FoodQuantity(quantity: 1, unit: .tbsp))
+        typed.choose(FoodQuantity(quantity: 1, unit: unit))
+        #expect(typed.quantity == expected)
+        #expect(typed.nutrients?.kcal == dec("513.5"))
+    }
+
     @Test("another unit starts at one when nothing useful was typed")
     func startsAtOne() {
         var typed = amount(1, .g)

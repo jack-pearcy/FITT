@@ -2,6 +2,14 @@ import FittAPI
 import FittCore
 import Foundation
 
+/// The meal and the day an Add Food sheet was opened for.
+struct AddFoodTarget: Identifiable, Hashable {
+    let meal: Meal
+    let date: CalendarDate
+
+    var id: Self { self }
+}
+
 /// What a try to log one thing left behind.
 struct AddOutcome {
     /// What the server has now. It can be there beside a problem: an entry that was
@@ -74,6 +82,18 @@ struct FoodTaps {
         rows[tap] = .added
         lastAdded = Added(name: name, meal: tap.meal, number: number)
         return true
+    }
+
+    /// Added with its own amount, in the form. Its row says so like after one tap.
+    mutating func confirm(_ tap: FoodTap, name: String, meal: Meal) -> Int {
+        count += 1
+        numbers[tap] = count
+        rows[tap] = .added
+        // An earlier tap without an answer went along with the form.
+        unanswered[tap] = nil
+        if problem?.tap == tap { problem = nil }
+        lastAdded = Added(name: name, meal: meal, number: count)
+        return count
     }
 
     /// The check turns back into a plus, unless the food was tapped again since.
@@ -156,13 +176,15 @@ extension FoodModel {
         guard taps.rows[tap] != .sending else { return }
         let session = session
         let number = taps.start(tap, amount: amount)
-        let earlier = taps.unanswered[tap]
+        // The form of this food can be what got no answer, and then this goes on with it.
+        let earlier = taps.unanswered[tap] ?? savedDraft(of: tap.ref, for: tap.meal, on: tap.date)?.unanswered
         let entry = NewDiaryEntry(
             foodRef: tap.ref, amount: amount, date: tap.date, meal: tap.meal,
             clientId: earlier.flatMap { UUID(uuidString: $0.clientId) } ?? UUID())
         let outcome = await add(entry, unanswered: earlier)
         guard session == self.session else { return }
         taps.finish(tap, name: name, with: outcome)
+        if earlier != nil, outcome.entry != nil, outcome.unanswered == nil { keepDraft(nil, of: tap.ref, for: tap.meal, on: tap.date) }
         if outcome.problem != nil || outcome.entry == nil {
             guard outcome.unanswered != nil else { return }
             await check(tap.date)
@@ -175,17 +197,51 @@ extension FoodModel {
 
     func closeAddProblem() { taps.problem = nil }
 
+    /// Shows the check on the row of a food that was added in the form. `meal` is
+    /// where it went, which can be another one than the sheet was opened for.
+    func confirm(_ tap: FoodTap, name: String, meal: Meal) async {
+        let number = taps.confirm(tap, name: name, meal: meal)
+        await pause(.seconds(1.5))
+        taps.clearCheck(tap, number: number)
+    }
+
     // MARK: Unsaved forms
 
-    /// The form left unsaved for this meal, if it was kept and has not expired.
-    func savedDraft(for meal: Meal, on date: CalendarDate) -> MealDraft? {
-        draftKey(meal, date).flatMap { drafts?.load(MealDraft.self, key: $0) }
+    /// The forms left unsaved for this meal that have not expired: one for each
+    /// food, and one for a quick add.
+    func savedDrafts(for meal: Meal, on date: CalendarDate) -> [MealDraft] {
+        draftKey(meal, date).flatMap { drafts?.load([MealDraft].self, key: $0) } ?? []
+    }
+
+    /// The one for this food, or the quick add.
+    func savedDraft(of ref: String? = nil, for meal: Meal, on date: CalendarDate) -> MealDraft? {
+        savedDrafts(for: meal, on: date).first { $0.foodRef == ref }
     }
 
     /// Nil takes the kept form away.
-    func keepDraft(_ draft: MealDraft?, for meal: Meal, on date: CalendarDate) {
+    func keepDraft(_ draft: MealDraft?, of ref: String? = nil, for meal: Meal, on date: CalendarDate) {
         guard let key = draftKey(meal, date) else { return }
-        if let draft { drafts?.save(draft, key: key) } else { drafts?.remove(key: key) }
+        var kept = savedDrafts(for: meal, on: date)
+        let index = kept.firstIndex { $0.foodRef == ref } ?? kept.endIndex
+        kept.replaceSubrange(index..<min(index + 1, kept.endIndex), with: draft.map { [$0] } ?? [])
+        if kept.isEmpty { drafts?.remove(key: key) } else { drafts?.save(kept, key: key) }
+    }
+
+    /// True when the day, as far as it was read, has this entry.
+    func isStored(_ entry: NewDiaryEntry) -> Bool {
+        loaded(entry.date)?.meals.contains { $0.entries.contains { $0.clientId == entry.clientId } } ?? false
+    }
+
+    /// What got no answer and is on the day after all is done, also a form that was
+    /// left. One that was changed since still has to be sent.
+    func settle(with day: DiaryDay) {
+        taps.settle(with: day)
+        for meal in Meal.allCases {
+            for draft in savedDrafts(for: meal, on: day.date) {
+                guard let sent = draft.unanswered, isStored(sent), (try? draft.entry()) == sent else { continue }
+                keepDraft(nil, of: draft.foodRef, for: meal, on: day.date)
+            }
+        }
     }
 
     private func draftKey(_ meal: Meal, _ date: CalendarDate) -> String? {

@@ -140,9 +140,12 @@ public final class FoodModel {
     // MARK: Days
 
     /// The day the Food tab shows. Nil until loaded.
-    public var day: DiaryDay? { days[date]?.without(deleted) }
+    public var day: DiaryDay? { loaded(date) }
     /// Today, whatever day the Food tab shows. Nil until loaded.
-    public var todaysDay: DiaryDay? { days[today]?.without(deleted) }
+    public var todaysDay: DiaryDay? { loaded(today) }
+
+    /// Any day that was read already, as it is shown.
+    func loaded(_ date: CalendarDate) -> DiaryDay? { days[date]?.without(deleted) }
 
     public var canGoBack: Bool { date > Self.firstDate }
     public var canGoForward: Bool { date < today.adding(days: Self.daysAhead) }
@@ -196,7 +199,7 @@ public final class FoodModel {
         let session = session, before = changes
         guard let day = try? await backend.diaryDay(date, userId: userId), session == self.session, before == changes else { return }
         days[date] = day
-        taps.settle(with: day)
+        settle(with: day)
     }
 
     private func load(_ asked: CalendarDate) async {
@@ -213,7 +216,7 @@ public final class FoodModel {
                 guard session == self.session else { return }
             } while before != changes
             days[asked] = day
-            taps.settle(with: day)
+            settle(with: day)
         } catch {
             guard session == self.session else { return }
             // Cancelled with its screen: nobody is waiting for the answer.

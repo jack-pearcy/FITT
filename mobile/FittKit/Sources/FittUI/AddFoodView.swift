@@ -4,14 +4,6 @@ import SwiftUI
 import UIKit
 #endif
 
-/// The meal and the day an Add Food sheet was opened for.
-struct AddFoodTarget: Identifiable, Hashable {
-    let meal: Meal
-    let date: CalendarDate
-
-    var id: Self { self }
-}
-
 /// Adds food to one meal: one tap for what is usual there, or by search. It stays
 /// open after a tap, so that a whole meal goes in at once.
 struct AddFoodView: View {
