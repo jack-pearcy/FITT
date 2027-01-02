@@ -1,5 +1,6 @@
 import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { DecimalPipe } from '@angular/common';
+import { localDate } from '../../../../core/local-date';
 import { AuthService } from '../../../../core/services/auth.service';
 import {
   MeasurementsService,
@@ -157,12 +158,7 @@ export class WeightLogComponent implements OnInit, OnDestroy {
     this.loadSub = this.measurements.getEntries(userId, days).subscribe({
       next: entries => {
         this.entries.set(entries);
-        const now = new Date();
-        const today = [
-          now.getFullYear(),
-          String(now.getMonth() + 1).padStart(2, '0'),
-          String(now.getDate()).padStart(2, '0')
-        ].join('-');
+        const today = localDate();
         this.todayLogged.set(entries.some(e => e.loggedAt === today));
         this.loading.set(false);
       },
