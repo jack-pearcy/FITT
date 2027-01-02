@@ -133,6 +133,19 @@ struct FoodModelTests {
         #expect(model.day == nil)
     }
 
+    @Test("a server without food says so in words, and a later try shows the day")
+    func noFoodYet() async {
+        server.respond { _ in .json(404, #"{"status":404,"detail":"No static resource api/users/7/nutrition/diary/days/2027-01-01."}"#) }
+        let model = makeModel()
+        await model.load()
+        #expect(model.problem == FoodProblem(message: "Food is not ready yet. Try again later."))
+
+        serve()
+        await model.load()
+        #expect(model.problem == nil)
+        #expect(ids(model.day) == [1, 2])
+    }
+
     @Test("the problem of one day is not shown on the next one, by a step or after midnight")
     func problemStaysBehind() async {
         let model = makeModel()
