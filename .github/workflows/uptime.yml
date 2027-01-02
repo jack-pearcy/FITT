@@ -13,6 +13,9 @@
 # down, plus once a day as proof the path works. A dispatched run notifies the
 # person whose token started it. The schedule below stays as a backstop.
 #
+# Who watches the Worker: the heartbeat job below. On scheduled runs only, it
+# fails when the Worker's daily run is missing.
+#
 # Known limits, all from GitHub's documentation:
 #   - Scheduled runs can start late when GitHub is busy, and a run can be
 #     dropped. In practice most are: one fired in 11 hours on 2026-11-21,
@@ -30,7 +33,8 @@ name: Uptime
   # Lets a person run the check by hand from the Actions tab.
   workflow_dispatch:
 
-# The check reads two files from the repository and nothing else.
+# Every job reads files from the repository. The heartbeat job asks for one more
+# read permission itself.
 permissions:
   contents: read
 
@@ -56,3 +60,29 @@ jobs:
 
       - name: Ask the health endpoint
         run: bash deploy/uptime-check.sh https://fittapp.dev/api/health
+
+  # The Worker proves once a day that the alarm path works. This job reads that
+  # proof, so a Worker that has gone quiet raises an alarm too.
+  heartbeat:
+    # Scheduled runs only. The Worker starts the other runs, so if it stopped
+    # there would be none left to notice.
+    if: github.repository == 'jack-pearcy/FITT' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Read only. "actions" lets the job list this workflow's past runs; it
+    # cannot start, cancel or change one.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out the heartbeat script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          sparse-checkout: deploy/uptime-heartbeat.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Look for the Worker's daily run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node deploy/uptime-heartbeat.mjs

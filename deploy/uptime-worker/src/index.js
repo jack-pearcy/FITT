@@ -16,6 +16,7 @@
 //   3. Once a day at 08:00 UTC, dispatch the workflow even when all is well.
 //      That green run in the Actions tab shows the token and the path still
 //      work. If it stops appearing, the alarm path is broken.
+//      deploy/uptime-heartbeat.mjs looks for it and raises an alarm.
 //
 // While the service stays down, step 2 repeats every five minutes. A repeated
 // alarm is the point: one email is easy to miss.
