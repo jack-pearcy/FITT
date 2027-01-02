@@ -22,7 +22,7 @@ struct HistoryView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if let history = model.history {
                     if history.isEmpty {
                         ContentUnavailableView(
@@ -90,6 +90,8 @@ struct HistoryView: View {
                     SkeletonList()
                 }
             }
+            .motion(value: model.history == nil)
+            .movesMessages()
             .canvas()
             .navigationTitle("History")
         }

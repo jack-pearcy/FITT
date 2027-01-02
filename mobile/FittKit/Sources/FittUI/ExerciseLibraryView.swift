@@ -10,7 +10,7 @@ struct ExerciseLibraryView: View {
     @State private var creating = false
 
     var body: some View {
-        Group {
+        ZStack {
             if let exercises = model.exercises {
                 let groups = ExerciseCatalog.groups(exercises, matching: query)
                 ThemedList {
@@ -32,9 +32,12 @@ struct ExerciseLibraryView: View {
             } else if let message = model.errorMessage {
                 LoadFailedView(message: message) { await model.loadExercises() }
             } else {
-                ProgressView()
+                SkeletonList()
             }
         }
+        // The list fades in, and its rows close up over a deleted one.
+        .motion(value: model.exercises)
+        .movesMessages()
         .canvas()
         .navigationTitle("Exercises")
         .searchable(text: $query, prompt: "Search exercises")

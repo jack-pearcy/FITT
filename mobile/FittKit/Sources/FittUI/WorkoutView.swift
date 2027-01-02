@@ -272,7 +272,10 @@ struct WorkoutView: View {
             get: { drafts.row(entryId: entry.id, units: model.units) ?? prefill(for: entry) },
             set: { drafts.set($0, entryId: entry.id, units: model.units) }
         )
-        SetForm(draft: draft, entry: entry, units: model.units, isWorking: model.isWorking, focus: $focus) {
+        SetForm(
+            draft: draft, entry: entry, units: model.units, isWorking: model.isWorking,
+            justLogged: entry.sets.contains { $0.id == justLogged }, focus: $focus
+        ) {
             Task {
                 // The values stay in the row after a save: the next set is
                 // usually the same weight and reps.

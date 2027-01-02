@@ -122,9 +122,12 @@ extension View {
             .background(LitCanvas().ignoresSafeArea())
     }
 
-    /// Swaps the system background of a scrolling container for the canvas.
+    /// Swaps the system background of a scrolling container for the canvas, and
+    /// lets its error messages open their space in place of jumping in.
     func themedScroll() -> some View {
         self
+            .modifier(StillRows())
+            .movesMessages()
             .scrollContentBackground(.hidden)
             .background(LitCanvas().ignoresSafeArea())
     }
