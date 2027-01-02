@@ -182,12 +182,24 @@ private struct LogWeightView: View {
                         .accessibilityIdentifier("weightDate")
                     FieldError(field: "loggedAt")
 
-                    // The unit is in the label, so it stays visible once a number is typed.
-                    LabeledContent("Weight (\(model.units.weightLabel))") {
-                        TextField("0.0", text: $draft.weight)
-                            .numberEntry(decimal: true)
-                            .focused($weightFocused)
-                            .accessibilityIdentifier("weightValue")
+                    // One row for both: in a row of its own, the ruler lets go of the
+                    // finger as soon as the number in the other row changes.
+                    VStack(spacing: Theme.Space.s) {
+                        // The unit is in the label, so it stays visible once a number is typed.
+                        LabeledContent("Weight (\(model.units.weightLabel))") {
+                            TextField("0.0", text: $draft.weight)
+                                .numberEntry(decimal: true)
+                                .focused($weightFocused)
+                                .accessibilityIdentifier("weightValue")
+                        }
+                        // It opens at the last weight, and nothing is filled in until it moves.
+                        RulerPicker(
+                            scale: .bodyWeight(units: model.units),
+                            text: $draft.weight,
+                            resting: model.units.shown(kilograms: model.weightEntries?.first?.weight ?? 70),
+                            spokenName: "Weight in \(model.units.weightName())"
+                        )
+                        .accessibilityIdentifier("weightRuler")
                     }
                     FieldError(field: "weight")
                 } footer: {
@@ -211,8 +223,10 @@ private struct LogWeightView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        // Read at the tap: the ruler may still be running.
+                        let tapped = draft
                         Task {
-                            if await model.logWeight(draft) {
+                            if await model.logWeight(tapped) {
                                 dismiss()
                             }
                         }

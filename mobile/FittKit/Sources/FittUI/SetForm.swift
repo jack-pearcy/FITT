@@ -8,8 +8,9 @@ struct WorkoutField: Hashable {
 }
 
 /// The row that logs the next set of one exercise. The weight and reps arrive
-/// filled in, step by plates and by single reps, and stay editable. The button
-/// names the set it will log, so one tap logs what is shown.
+/// filled in, step by plates and by single reps, and stay editable. A ruler sets
+/// the weight by scrolling. The button names the set it will log, so one tap logs
+/// what is shown.
 struct SetForm: View {
     @Binding var draft: SetDraft
     let entry: ExerciseEntry
@@ -40,6 +41,9 @@ struct SetForm: View {
                 field: WorkoutField(entryId: entry.id, name: "weight"),
                 step: plate.stepped
             )
+            // For VoiceOver the field above is the one control that moves the weight.
+            RulerPicker(scale: .lifting(units: units), text: $draft.weight, spokenName: "Weight in \(units.weightName())")
+                .accessibilityHidden(true)
             StepperField(
                 title: "Reps",
                 placeholder: "Reps",

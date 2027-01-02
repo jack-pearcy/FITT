@@ -1,5 +1,6 @@
 import FittCore
 import Foundation
+import Observation
 import Testing
 @testable import FittAPI
 @testable import FittUI
@@ -17,6 +18,19 @@ struct AppModelTests {
     ) -> AppModel {
         let now = now
         return AppModel(backend: server.backend(tokenStore: store), tokenStore: store, now: { now }, pause: pause)
+    }
+
+    @Test("clearing errors when there are none redraws nothing")
+    func clearingNothingIsSilent() {
+        let model = model(StubServer())
+        let heard = Heard()
+        withObservationTracking {
+            _ = (model.errorMessage, model.isOffline, model.fieldErrors)
+        } onChange: { heard.add(1) }
+
+        model.clearErrors()
+
+        #expect(heard.entries.isEmpty)
     }
 
     @Test("a successful sign in stores the token and moves to signed in")

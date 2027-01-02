@@ -79,7 +79,10 @@ struct WorkoutView: View {
                                 }
                             }
                         }
-                        setForm(for: entry)
+                        NextSetRow(
+                            entry: entry, drafts: drafts,
+                            justLogged: entry.sets.contains { $0.id == justLogged }, focus: $focus
+                        ) { celebrate(entryId: entry.id) }
                     } header: {
                         VStack(alignment: .leading, spacing: Theme.Space.xs) {
                             HStack {
@@ -201,8 +204,7 @@ struct WorkoutView: View {
             }
             .motion(value: model.restTimer == nil)
             .keyboardDoneBar(isShown: focus != nil) { focus = nil }
-            // A message about the last attempt is stale once the user edits a set.
-            .onChange(of: drafts) { model.clearErrors() }
+            // A message about the last attempt is stale once the user edits the notes.
             .onChange(of: notes) { model.clearErrors() }
             .onChange(of: focus) { old, new in
                 if old == Self.notesField, new != Self.notesField {
@@ -261,43 +263,6 @@ struct WorkoutView: View {
         }
     }
 
-    /// The row that logs the next set of one exercise. Until the user edits
-    /// it, the row shows the prefill, which follows the suggestion and the
-    /// history as they arrive.
-    @ViewBuilder
-    private func setForm(for entry: ExerciseEntry) -> some View {
-        let draft = Binding(
-            // A row typed in another unit is not given back, so after a change
-            // of units the row shows its prefill, rebuilt in the new unit.
-            get: { drafts.row(entryId: entry.id, units: model.units) ?? prefill(for: entry) },
-            set: { drafts.set($0, entryId: entry.id, units: model.units) }
-        )
-        SetForm(
-            draft: draft, entry: entry, units: model.units, isWorking: model.isWorking,
-            justLogged: entry.sets.contains { $0.id == justLogged }, focus: $focus
-        ) {
-            Task {
-                // The values stay in the row after a save: the next set is
-                // usually the same weight and reps.
-                if await model.logSet(draft.wrappedValue, entryId: entry.id) {
-                    celebrate(entryId: entry.id)
-                }
-            }
-        }
-        ForEach(["weight", "reps", "rpe"], id: \.self) { field in
-            FieldError(field: AppModel.setFieldKey(entryId: entry.id, field: field))
-        }
-    }
-
-    private func prefill(for entry: ExerciseEntry) -> SetDraft {
-        SetPrefill.draft(
-            exerciseId: entry.exercise.id,
-            loggedToday: entry.sets,
-            suggestion: model.suggestions[entry.exercise.id],
-            history: model.history ?? [],
-            units: model.units)
-    }
-
     /// Marks the newest set of an entry as just logged, and lets go of it a
     /// moment later so the tile settles back.
     private func celebrate(entryId: Int64) {
@@ -332,6 +297,55 @@ struct WorkoutView: View {
     /// session came from the day the server still reports as next.
     private func target(for entry: ExerciseEntry) -> PlanDayExercise? {
         model.planTarget(forExercise: entry.exercise.id)
+    }
+}
+
+/// The row that logs the next set of one exercise. Until the user edits it, the
+/// row shows the prefill, which follows the suggestion and the history as they
+/// arrive. It alone reads what is typed, so one exercise redraws for a new weight.
+private struct NextSetRow: View {
+    @Environment(AppModel.self) private var model
+    let entry: ExerciseEntry
+    let drafts: TypedSetRows
+    let justLogged: Bool
+    let focus: FocusState<WorkoutField?>.Binding
+    /// Called once the set is saved.
+    let onLogged: () -> Void
+
+    var body: some View {
+        let draft = Binding(
+            // A row typed in another unit is not given back, so after a change
+            // of units the row shows its prefill, rebuilt in the new unit.
+            get: { drafts.row(entryId: entry.id, units: model.units) ?? prefill },
+            set: { drafts.set($0, entryId: entry.id, units: model.units) }
+        )
+        SetForm(
+            draft: draft, entry: entry, units: model.units, isWorking: model.isWorking,
+            justLogged: justLogged, focus: focus
+        ) {
+            // Read at the tap, so the set is the one the button named: the ruler
+            // may still be running.
+            let tapped = draft.wrappedValue
+            Task {
+                // The values stay in the row after a save: the next set is
+                // usually the same weight and reps.
+                if await model.logSet(tapped, entryId: entry.id) { onLogged() }
+            }
+        }
+        // A message about the last attempt is stale once the user edits a set.
+        .onChange(of: drafts.typed(entryId: entry.id).draft) { model.clearErrors() }
+        ForEach(["weight", "reps", "rpe"], id: \.self) { field in
+            FieldError(field: AppModel.setFieldKey(entryId: entry.id, field: field))
+        }
+    }
+
+    private var prefill: SetDraft {
+        SetPrefill.draft(
+            exerciseId: entry.exercise.id,
+            loggedToday: entry.sets,
+            suggestion: model.suggestions[entry.exercise.id],
+            history: model.history ?? [],
+            units: model.units)
     }
 }
 
