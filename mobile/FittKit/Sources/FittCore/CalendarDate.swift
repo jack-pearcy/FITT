@@ -52,6 +52,28 @@ public struct CalendarDate: Codable, Comparable, Hashable, Sendable {
         calendar.date(from: DateComponents(year: year, month: month, day: day))
     }
 
+    /// The day this many days later, or earlier when negative.
+    public func adding(days: Int) -> CalendarDate {
+        // UTC has no clock changes, so a day there is always 24 hours.
+        let calendar = CalendarDate.utc
+        guard let start = date(in: calendar), let moved = calendar.date(byAdding: .day, value: days, to: start) else { return self }
+        return CalendarDate(moved, calendar: calendar)
+    }
+
+    /// "Today", "Yesterday", "Tomorrow", or else the weekday and date, such as
+    /// "Fri, Jan 1". A day of another year says which.
+    public func relativeText(to today: CalendarDate) -> String {
+        if self == today { return "Today" }
+        if self == today.adding(days: -1) { return "Yesterday" }
+        if self == today.adding(days: 1) { return "Tomorrow" }
+        guard let date = date() else { return iso }
+        var style = Date.FormatStyle().weekday(.abbreviated).month(.abbreviated).day()
+        if year != today.year { style = style.year() }
+        style.calendar = CalendarDate.gregorian
+        style.timeZone = CalendarDate.gregorian.timeZone
+        return date.formatted(style)
+    }
+
     public static func < (lhs: CalendarDate, rhs: CalendarDate) -> Bool {
         (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day)
     }

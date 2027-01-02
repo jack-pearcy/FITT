@@ -47,4 +47,23 @@ struct CalendarDateTests {
         let date = try #require(day.date())
         #expect(CalendarDate(date) == day)
     }
+
+    @Test("counts days over the ends of months and years, and over a leap day")
+    func addsDays() {
+        #expect(CalendarDate(year: 2026, month: 12, day: 31).adding(days: 1) == CalendarDate(year: 2027, month: 1, day: 1))
+        #expect(CalendarDate(year: 2027, month: 1, day: 1).adding(days: -1) == CalendarDate(year: 2026, month: 12, day: 31))
+        #expect(CalendarDate(year: 2028, month: 2, day: 28).adding(days: 1) == CalendarDate(year: 2028, month: 2, day: 29))
+        #expect(CalendarDate(year: 2027, month: 1, day: 1).adding(days: 365) == CalendarDate(year: 2028, month: 1, day: 1))
+    }
+
+    @Test("names the days around today, and the year only when it is another one")
+    func relativeText() {
+        let today = CalendarDate(year: 2027, month: 1, day: 2)
+
+        #expect(today.relativeText(to: today) == "Today")
+        #expect(CalendarDate(year: 2027, month: 1, day: 1).relativeText(to: today) == "Yesterday")
+        #expect(CalendarDate(year: 2027, month: 1, day: 3).relativeText(to: today) == "Tomorrow")
+        #expect(!CalendarDate(year: 2027, month: 1, day: 4).relativeText(to: today).contains("2027"))
+        #expect(CalendarDate(year: 2026, month: 12, day: 31).relativeText(to: today).contains("2026"))
+    }
 }

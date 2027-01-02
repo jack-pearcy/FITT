@@ -209,6 +209,29 @@ struct WorkoutSessionTests {
         #expect(SessionHistory.finished(sessions.reversed()).map(\.id) == [2, 1])
     }
 
+    @Test("the last workout is named by its plan and its day")
+    func lastWorkout() throws {
+        let today = CalendarDate(year: 2027, month: 1, day: 2)
+        func workout(_ day: CalendarDate, planId: Int64?) throws -> WorkoutSession {
+            let start = try #require(day.date())
+            return WorkoutSession(id: 1, planId: planId, startedAt: start, finishedAt: start, exerciseEntries: [])
+        }
+        let plans = [WorkoutPlan(id: 5, name: "Push Pull Legs", daysPerWeek: 3, splitType: .fullBody, active: true, days: [])]
+        let yesterday = today.adding(days: -1), lastYear = today.adding(days: -40)
+
+        #expect(SessionHistory.lastText(
+            [try workout(yesterday, planId: 5), try workout(lastYear, planId: 5)], plans: plans, today: today)
+            == "Last workout: Push Pull Legs, yesterday")
+        // No plan, a plan that was deleted, and plans not loaded yet.
+        #expect(SessionHistory.lastText([try workout(today, planId: nil)], plans: plans, today: today) == "Last workout: today")
+        #expect(SessionHistory.lastText([try workout(today, planId: 9)], plans: plans, today: today) == "Last workout: today")
+        #expect(SessionHistory.lastText([try workout(today, planId: 5)], plans: nil, today: today) == "Last workout: today")
+        // A date keeps its capitals.
+        #expect(SessionHistory.lastText([try workout(lastYear, planId: nil)], plans: plans, today: today)
+            == "Last workout: \(lastYear.relativeText(to: today))")
+        #expect(SessionHistory.lastText([], plans: plans, today: today) == nil)
+    }
+
     @Test("a full draft becomes the set to log")
     func fullDraft() throws {
         #expect(try SetDraft(weight: "102.5", reps: "8", rpe: "8.5").loggedSet()
