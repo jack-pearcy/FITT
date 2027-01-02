@@ -7,6 +7,22 @@ import Observation
 public struct FoodProblem: Equatable, Sendable {
     let message: String
     var isOffline = false
+    /// A message per field of a form, under the server's names.
+    var fields: [String: String] = [:]
+    /// True when the server may have done it all the same: the answer was lost, or
+    /// it broke off on its side. False when it said no, and nothing was stored.
+    var isUnanswered = false
+    /// True for a no that is about the moment and not about what was sent: too many
+    /// requests, or two changes that met. It tells nothing about an earlier try.
+    var isForNow = false
+}
+
+/// What came of something the user asked for.
+enum FoodOutcome<Value: Sendable>: Sendable {
+    case done(Value)
+    case failed(FoodProblem)
+    /// The session ended meanwhile, or nobody waits for the answer. Nothing to show.
+    case dropped
 }
 
 /// All state of the food diary. `AppModel` owns the only one, and tells it who is
@@ -30,7 +46,14 @@ public final class FoodModel {
     /// not been asked yet.
     public private(set) var undoable: DiaryEntry?
 
+    /// The foods being added with one tap. They live here and not with the sheet,
+    /// which can be closed and opened again while one is out.
+    var taps = FoodTaps()
+
     private var days: [CalendarDate: DiaryDay] = [:]
+    /// Goes up with each change the server has stored, so a read that was sent
+    /// before it can be told apart.
+    @ObservationIgnored private var changes = 0
     /// Entries that are deleted, or about to be. They stay here once they are gone,
     /// so a read that was sent before the delete cannot bring one back.
     private var deleted: Set<Int64> = []
@@ -41,14 +64,16 @@ public final class FoodModel {
     /// The last delete that was sent. The app asks for time to finish it when it
     /// goes to the background.
     @ObservationIgnored private(set) var sending: Task<Void, Never>?
-    @ObservationIgnored private var userId: Int64?
+    @ObservationIgnored private(set) var userId: Int64?
     /// Goes up when a user signs in or out.
-    @ObservationIgnored private var session = 0
+    @ObservationIgnored private(set) var session = 0
 
     private let backend: Backend
-    private let haptics: HapticEvents
+    let haptics: HapticEvents
+    /// Unsaved forms, kept on the device.
+    let drafts: DraftStore?
     private let now: @Sendable () -> Date
-    private let pause: @Sendable (Duration) async -> Void
+    let pause: @Sendable (Duration) async -> Void
 
     /// How long Undo is offered. VoiceOver first has to read out that it is there.
     static let undoTime = Duration.seconds(5)
@@ -58,11 +83,12 @@ public final class FoodModel {
     static let daysAhead = 365
 
     init(
-        backend: Backend, haptics: HapticEvents, now: @escaping @Sendable () -> Date,
+        backend: Backend, haptics: HapticEvents, drafts: DraftStore? = nil, now: @escaping @Sendable () -> Date,
         pause: @escaping @Sendable (Duration) async -> Void
     ) {
         self.backend = backend
         self.haptics = haptics
+        self.drafts = drafts
         self.now = now
         self.pause = pause
         let today = CalendarDate(now())
@@ -87,6 +113,7 @@ public final class FoodModel {
         deleted = []
         problem = nil
         deleteProblem = nil
+        taps = FoodTaps()
         today = CalendarDate(now())
         date = today
     }
@@ -137,14 +164,31 @@ public final class FoodModel {
     /// For the card on the Today tab.
     public func loadToday() async { await load(today) }
 
+    /// Reads a day that may have changed without an answer. Nobody asked for it, so
+    /// a failure says nothing.
+    func check(_ date: CalendarDate) async {
+        guard let userId else { return }
+        let session = session, before = changes
+        guard let day = try? await backend.diaryDay(date, userId: userId), session == self.session, before == changes else { return }
+        days[date] = day
+        taps.settle(with: day)
+    }
+
     private func load(_ asked: CalendarDate) async {
         guard let userId else { return }
         let session = session
         if asked == date { problem = nil }
         do {
-            let day = try await backend.diaryDay(asked, userId: userId)
-            guard session == self.session else { return }
+            // Read again when something was stored while the read was out: it may
+            // be older than what is shown.
+            var day: DiaryDay, before: Int
+            repeat {
+                before = changes
+                day = try await backend.diaryDay(asked, userId: userId)
+                guard session == self.session else { return }
+            } while before != changes
             days[asked] = day
+            taps.settle(with: day)
         } catch {
             guard session == self.session else { return }
             // Cancelled with its screen: nobody is waiting for the answer.
@@ -156,6 +200,38 @@ public final class FoodModel {
             // Every day has a diary, so a 404 means that this server has none yet.
             problem = error?.status == 404 ? FoodProblem(message: "Food is not ready yet. Try again later.") : FoodProblem(error)
         }
+    }
+
+    // MARK: Asking
+
+    /// Runs something the user asked for. An answer for a session that has ended is
+    /// dropped, and one that ends the session is passed on. `felt` is played once
+    /// the server has said yes, and a failure is felt too when there is one.
+    func ask<Value: Sendable>(
+        felt: Haptic? = nil, _ call: @Sendable (Backend, Int64) async throws -> Value
+    ) async -> FoodOutcome<Value> {
+        guard let userId else { return .dropped }
+        let session = session
+        do {
+            let value = try await call(backend, userId)
+            guard session == self.session else { return .dropped }
+            if let felt { haptics.play(felt) }
+            return .done(value)
+        } catch {
+            guard session == self.session else { return .dropped }
+            let error = error as? BackendError
+            if error == .transport, Task.isCancelled { return .dropped }
+            if error == .unauthorized { sessionRefused() }
+            if felt != nil { haptics.play(.failed) }
+            return error == .unauthorized ? .dropped : .failed(FoodProblem(error))
+        }
+    }
+
+    /// Shows what the server has just stored on every day that is loaded.
+    func store(_ entries: [DiaryEntry]) {
+        guard !entries.isEmpty else { return }
+        changes += 1
+        days = days.mapValues { $0.with(entries) }
     }
 
     // MARK: Deleting
@@ -223,12 +299,7 @@ public final class FoodModel {
 
     private func deleteFromServer(_ id: Int64, userId: Int64) async throws {
         do {
-            do {
-                try await backend.deleteFood(id, userId: userId)
-            } catch let error as BackendError where error.status == 409 {
-                // Two changes to the day met. Nothing was stored, so it is sent once more.
-                try await backend.deleteFood(id, userId: userId)
-            }
+            try await backend.twiceOnConflict { try await backend.deleteFood(id, userId: userId) }
         } catch let error as BackendError where error.status == 404 {
             // Already gone, as after an answer that got lost.
         }
@@ -239,20 +310,26 @@ extension FoodProblem {
     init(_ error: BackendError?) {
         switch error {
         case .transport, .notSent:
-            self.init(message: "Cannot reach the server. Check the connection.", isOffline: true)
-        case .problem(_, let problem):
-            self.init(message: problem.detail ?? "The request was rejected.")
+            self.init(message: "Cannot reach the server. Check the connection.", isOffline: true, isUnanswered: error == .transport)
+        case .problem(let status, let problem):
+            self.init(
+                message: problem.fieldErrors.values.sorted().first ?? problem.detail ?? "The request was rejected.",
+                // The list of entries is how the app sends one, not what the user filled in.
+                fields: Dictionary(problem.fieldErrors.map { ($0.key.replacing("entries[0].", with: ""), $0.value) }) { first, _ in first },
+                isUnanswered: status >= 500, isForNow: status == 409)
         case .rateLimited(let seconds?):
-            self.init(message: "Too many requests. Try again in \(seconds) seconds.")
+            self.init(message: "Too many requests. Try again in \(seconds) seconds.", isForNow: true)
         case .rateLimited(nil):
-            self.init(message: "Too many requests. Try again in a minute.")
+            self.init(message: "Too many requests. Try again in a minute.", isForNow: true)
         default:
-            self.init(message: "The server gave an unexpected answer. Try again.")
+            self.init(message: "The server gave an unexpected answer. Try again.", isUnanswered: (error?.status ?? 500) >= 500,
+                      isForNow: error?.status == 409)
         }
     }
 }
 
-private extension BackendError {
+extension BackendError {
+    /// The HTTP status of an answer that was not a yes.
     var status: Int? {
         switch self {
         case .problem(let status, _), .unexpectedStatus(let status): status

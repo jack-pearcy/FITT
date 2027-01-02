@@ -5,11 +5,16 @@ extension DiaryDay {
     /// The numbers are worked out again from the entries that stay.
     public func without(_ ids: Set<Int64>) -> DiaryDay {
         guard meals.contains(where: { $0.entries.contains { ids.contains($0.id) } }) else { return self }
-        let left = meals.map { meal in
-            let entries = meal.entries.filter { !ids.contains($0.id) }
+        return rebuilt { meal in meal.entries.filter { !ids.contains($0.id) } }
+    }
+
+    /// The day with other entries in its meals, and every number worked out again.
+    func rebuilt(_ entries: (MealOfDay) -> [DiaryEntry]) -> DiaryDay {
+        let changed = meals.map { meal in
+            let entries = entries(meal)
             return MealOfDay(meal: meal.meal, entries: entries, totals: NutrientTotals(of: entries.map(\.nutrients)))
         }
-        let totals = NutrientTotals(of: left.flatMap(\.entries).map(\.nutrients))
+        let totals = NutrientTotals(of: changed.flatMap(\.entries).map(\.nutrients))
         func rest(_ goal: Int?, _ eaten: Decimal?) -> Decimal? {
             guard let goal, let eaten else { return nil }
             return Decimal(goal) - eaten
@@ -19,7 +24,7 @@ extension DiaryDay {
             remaining: Nutrients(
                 kcal: rest(goal.kcal, totals.nutrients.kcal), proteinG: rest(goal.proteinG, totals.nutrients.proteinG),
                 carbsG: rest(goal.carbsG, totals.nutrients.carbsG), fatG: rest(goal.fatG, totals.nutrients.fatG)),
-            meals: left)
+            meals: changed)
     }
 
     /// The licence of Open Food Facts asks for its name beside its foods.
