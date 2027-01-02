@@ -26,6 +26,18 @@ private struct Motion<Value: Equatable>: ViewModifier {
     }
 }
 
+/// Keeps the rows of a list in place under Reduce Motion. A list slides its rows
+/// on any animated change, however calm the animation, so there it gets none and
+/// they change at once. What a row animates inside itself, and the fade of a whole
+/// screen, still play.
+struct StillRows: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.transaction { if reduceMotion { $0.animation = nil } }
+    }
+}
+
 private struct Entrance: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let transition: AnyTransition
@@ -38,10 +50,23 @@ private struct Entrance: ViewModifier {
 extension AnyTransition {
     /// A new row or card: it fades in while it grows the last few points to full size.
     static var settle: AnyTransition { .opacity.combined(with: .scale(scale: 0.94)) }
+
+    /// The next step of a flow: it comes in from the side the text runs to, and
+    /// the step before leaves the other way.
+    static var forward: AnyTransition {
+        .asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading)).combined(with: .opacity)
+    }
+
+    /// The first step of a flow: nothing came before it, so it only fades in.
+    static var firstStep: AnyTransition {
+        .asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity))
+    }
 }
 
 extension View {
     /// Animates this view when `value` changes. Under Reduce Motion the change fades.
+    /// To fade one screen into another, put it on a `ZStack` around both: a `Group`
+    /// hands it to each of them, and the swap itself is then a hard cut.
     func motion<Value: Equatable>(_ animation: Animation = Theme.spring, value: Value) -> some View {
         modifier(Motion(animation: animation, value: value))
     }

@@ -60,6 +60,25 @@ struct FieldError: View {
     }
 }
 
+private struct MovingMessages: ViewModifier {
+    /// Nil in the previews.
+    @Environment(AppModel.self) private var model: AppModel?
+
+    func body(content: Content) -> some View {
+        content
+            .motion(value: model?.fieldErrors)
+            .motion(value: model?.errorMessage)
+            .motion(value: model?.coachProblem)
+    }
+}
+
+extension View {
+    /// Rows make room for an error message, and close up again when it goes.
+    func movesMessages() -> some View {
+        modifier(MovingMessages())
+    }
+}
+
 /// The message about the last attempt, when it is not tied to one field.
 struct ErrorSection: View {
     @Environment(AppModel.self) private var model

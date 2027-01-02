@@ -106,29 +106,34 @@ struct CoachContent: View {
             ),
             retry: retry
         ) { page in
-            switch page {
-            case .unavailable:
-                ContentUnavailableView(
-                    "Coach not available",
-                    systemImage: "moon.zzz",
-                    description: Text("The coach is not switched on right now. Everything else works as usual.")
-                )
-            case .updateNeeded:
-                ContentUnavailableView(
-                    "Update FITT",
-                    systemImage: "arrow.down.circle",
-                    description: Text("What the coach asks you to agree to has changed. Update the app to read it.")
-                )
-            case .consent:
-                consent
-            case .ready(let status):
-                ready(status)
-            }
+            ZStack { shown(page) }
         }
         .motion(value: state)
         .motion(value: review)
         .motion(value: isAsking)
         .canvas()
+    }
+
+    @ViewBuilder
+    private func shown(_ page: CoachPage) -> some View {
+        switch page {
+        case .unavailable:
+            ContentUnavailableView(
+                "Coach not available",
+                systemImage: "moon.zzz",
+                description: Text("The coach is not switched on right now. Everything else works as usual.")
+            )
+        case .updateNeeded:
+            ContentUnavailableView(
+                "Update FITT",
+                systemImage: "arrow.down.circle",
+                description: Text("What the coach asks you to agree to has changed. Update the app to read it.")
+            )
+        case .consent:
+            consent
+        case .ready(let status):
+            ready(status)
+        }
     }
 
     private var consent: some View {

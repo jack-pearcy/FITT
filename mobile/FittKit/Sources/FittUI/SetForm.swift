@@ -15,9 +15,12 @@ struct SetForm: View {
     let entry: ExerciseEntry
     let units: UnitsPreference
     let isWorking: Bool
+    /// True for a moment after a set was saved: the button then shows a check.
+    var justLogged = false
     let focus: FocusState<WorkoutField?>.Binding
     let onLog: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let plate = PlateStep(units: units)
@@ -68,6 +71,14 @@ struct SetForm: View {
                         .minimumScaleFactor(stacked ? 0.7 : 1)
                         .multilineTextAlignment(stacked ? .center : .leading)
                         .frame(maxWidth: stacked ? .infinity : nil, minHeight: 32)
+                        // Over the text and not in its place, so the button keeps its width.
+                        .opacity(justLogged ? 0 : 1)
+                        .overlay {
+                            Image(systemName: "checkmark")
+                                .opacity(justLogged ? 1 : 0)
+                                .scaleEffect(justLogged || reduceMotion ? 1 : 0.6)
+                        }
+                        .motion(Theme.quick, value: justLogged)
                 }
                 // A style of its own also keeps the tap on the button. With the default
                 // style, a button in a list row makes the whole row one tap target.

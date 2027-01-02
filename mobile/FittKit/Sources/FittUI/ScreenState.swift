@@ -23,6 +23,22 @@ enum ScreenState<Value> {
 
 extension ScreenState: Equatable where Value: Equatable {}
 
+extension ScreenState {
+    /// Which of the five it is, without what it holds: a screen fades when this
+    /// changes, and new values in the same state move by rules of their own.
+    enum Kind: Equatable { case loading, content, empty, failed, offline }
+
+    var kind: Kind {
+        switch self {
+        case .loading: .loading
+        case .content: .content
+        case .empty: .empty
+        case .failed: .failed
+        case .offline: .offline
+        }
+    }
+}
+
 /// What an empty screen says, and the one thing it offers to do next.
 struct EmptyState {
     let title: String
@@ -40,6 +56,13 @@ struct StatesView<Value, Content: View>: View {
     @ViewBuilder let content: (Value) -> Content
 
     var body: some View {
+        // One state fades into the next.
+        ZStack { screen }
+            .motion(value: state.kind)
+    }
+
+    @ViewBuilder
+    private var screen: some View {
         switch state {
         case .loading:
             SkeletonList()

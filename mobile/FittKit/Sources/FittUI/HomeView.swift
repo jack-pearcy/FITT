@@ -145,7 +145,7 @@ struct TodayView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if model.activeSession != nil {
                     WorkoutView()
                         .entrance(.opacity.combined(with: .offset(y: 24)))
@@ -162,6 +162,10 @@ struct TodayView: View {
             // The workout rises into place when it starts, and Today fades back
             // when it ends.
             .motion(value: model.activeSession?.id)
+            .motion(value: checkedForSession && model.nextLift != nil)
+            // The day picker arrives last and opens its space.
+            .motion(value: model.activePlanDays.count)
+            .movesMessages()
             .navigationTitle(model.activeSession == nil ? "Today" : "Workout")
             .navigationDestination(for: TodayRoute.self) { route in
                 switch route {
@@ -323,7 +327,7 @@ struct PlansView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if let plans = model.plans {
                     if plans.isEmpty {
                         ContentUnavailableView {
@@ -369,6 +373,8 @@ struct PlansView: View {
                     SkeletonList()
                 }
             }
+            .motion(value: model.plans == nil)
+            .movesMessages()
             .canvas()
             .navigationTitle("Plans")
             .toolbar {
@@ -386,7 +392,7 @@ struct PlansView: View {
                 }
             }
             .sheet(isPresented: $isCreating) {
-                PlanFormView()
+                PlanFormView(kept: model.savedPlanDraft(editing: nil))
             }
             // The detail screen looks the plan up by id each time it draws, so it
             // shows the reloaded plan after an activation instead of a stale copy.
@@ -478,7 +484,7 @@ private struct PlanDetailView: View {
                 }
             }
             .sheet(isPresented: $isEditing) {
-                PlanFormView(editing: plan)
+                PlanFormView(editing: plan, kept: model.savedPlanDraft(editing: plan.id))
             }
             .confirmationDialog("Delete \(plan.name)?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
                 Button("Delete Plan", role: .destructive) {
@@ -664,6 +670,8 @@ private struct ChangePasswordView: View {
 
     private var passwordsMatch: Bool { new == confirmation }
 
+    private var showsMismatch: Bool { !confirmation.isEmpty && !passwordsMatch }
+
     private var canSubmit: Bool {
         !current.isEmpty && !new.isEmpty && passwordsMatch && !model.isWorking
     }
@@ -695,7 +703,7 @@ private struct ChangePasswordView: View {
                     .submitLabel(.go)
                     .onSubmit(submit)
                     .accessibilityIdentifier("confirmation")
-                if !confirmation.isEmpty && !passwordsMatch {
+                if showsMismatch {
                     Text("Passwords do not match")
                         .font(.footnote)
                         .foregroundStyle(Theme.negative)
@@ -720,6 +728,7 @@ private struct ChangePasswordView: View {
                 .accessibilityIdentifier("submit")
             }
         }
+        .motion(value: showsMismatch)
         .canvas()
         .navigationTitle("Change Password")
         .alert("Password changed", isPresented: $isDone) {
