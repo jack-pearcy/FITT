@@ -125,6 +125,8 @@ private struct StepperField: View {
     let field: WorkoutField
     let step: (String, Bool) -> String
     @ScaledMetric private var fieldWidth: CGFloat = 72
+    /// Nil in the previews, which then stay silent.
+    @Environment(HapticEvents.self) private var haptics: HapticEvents?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var stacked: Bool { typeSize.isAccessibilitySize }
@@ -135,6 +137,14 @@ private struct StepperField: View {
             if stacked { label }
             row
         }
+    }
+
+    /// Felt only when the number moved, so a minus at zero is silent.
+    private func move(up: Bool) {
+        let moved = step(text, up)
+        guard moved != text else { return }
+        text = moved
+        haptics?.play(.step)
     }
 
     private var label: some View {
@@ -149,7 +159,7 @@ private struct StepperField: View {
                 label
                 Spacer(minLength: Theme.Space.s)
             }
-            Button { text = step(text, false) } label: { Image(systemName: "minus") }
+            Button { move(up: false) } label: { Image(systemName: "minus") }
                 .buttonStyle(StepButtonStyle())
                 .accessibilityLabel(decreaseLabel)
                 .accessibilityIdentifier("\(id)Down.\(orderIndex)")
@@ -162,13 +172,13 @@ private struct StepperField: View {
                 .accessibilityLabel(spokenName)
                 .accessibilityAdjustableAction { direction in
                     switch direction {
-                    case .increment: text = step(text, true)
-                    case .decrement: text = step(text, false)
+                    case .increment: move(up: true)
+                    case .decrement: move(up: false)
                     @unknown default: break
                     }
                 }
                 .accessibilityIdentifier("\(id).\(orderIndex)")
-            Button { text = step(text, true) } label: { Image(systemName: "plus") }
+            Button { move(up: true) } label: { Image(systemName: "plus") }
                 .buttonStyle(StepButtonStyle())
                 .accessibilityLabel(increaseLabel)
                 .accessibilityIdentifier("\(id)Up.\(orderIndex)")

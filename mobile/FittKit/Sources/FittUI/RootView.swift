@@ -57,7 +57,9 @@ public struct RootView: View {
         }
         // One screen fades into the next, so signing in or out is not a hard cut.
         .motion(value: model.phase)
+        .playsHaptics(model.haptics)
         .environment(model)
+        .environment(model.haptics)
         .fittTheme()
         .task { await model.start() }
     }
