@@ -155,7 +155,7 @@ public final class AppModel {
         self.haptics = HapticEvents(deviceSettings: deviceSettings)
         self.now = now
         self.pause = pause
-        food = FoodModel(backend: backend, haptics: haptics, now: now, pause: pause)
+        food = FoodModel(backend: backend, haptics: haptics, drafts: drafts, now: now, pause: pause)
         food.sessionRefused = { [weak self] in
             guard let self else { return }
             show(.unauthorized, duringSignIn: false, session: sessionEpoch)
