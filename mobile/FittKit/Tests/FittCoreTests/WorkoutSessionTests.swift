@@ -285,4 +285,48 @@ struct WorkoutSessionTests {
     func bodyweightSet(units: UnitsPreference) throws {
         #expect(try SetDraft(reps: "12").loggedSet(units: units) == LoggedSet(reps: 12))
     }
+
+    // MARK: The exercise being done
+
+    /// A workout whose exercises 1, 2, 3 hold sets with these ids.
+    private func workout(_ sets: [[Int64]]) -> WorkoutSession {
+        let entries = sets.enumerated().map { index, ids in
+            ExerciseEntry(
+                id: Int64(index + 1), orderIndex: index,
+                exercise: Exercise(id: Int64(index + 1), name: "Exercise", muscleGroup: .legs, custom: false),
+                sets: ids.enumerated().map { SetEntry(id: $1, setNumber: $0 + 1, reps: 5, weight: 60, rpe: nil, completed: true) })
+        }
+        // The server does not promise an order.
+        return WorkoutSession(id: 1, planId: 5, startedAt: Date(timeIntervalSince1970: 0), finishedAt: nil, exerciseEntries: entries.reversed())
+    }
+
+    @Test("the exercise being done moves on once it has its planned sets", arguments: [
+        ([[], [], []], 1),
+        ([[10], [], []], 1),
+        ([[10, 11], [], []], 2),
+        // Done out of order: the newest set wins, then the one that was skipped.
+        ([[], [], [10]], 3),
+        ([[], [11, 12], [10]], 3),
+        ([[], [], [10, 11]], 1),
+        // One more than planned, as after warm-up sets, brings it back.
+        ([[10, 11, 12], [], []], 1),
+        // All done: the last one stays.
+        ([[10, 11], [12, 13], [14, 15]], 3),
+    ] as [([[Int64]], Int64)])
+    func currentEntry(sets: [[Int64]], expected: Int64) {
+        #expect(workout(sets).currentEntryId { _ in 2 } == expected)
+    }
+
+    @Test("without a plan the exercise with the newest set stays the one being done")
+    func currentEntryWithoutPlan() {
+        #expect(workout([[10, 11, 12, 13], []]).currentEntryId { _ in nil } == 1)
+        #expect(workout([]).currentEntryId { _ in nil } == nil)
+    }
+
+    @Test("an added exercise that has sets does not come before a planned one that was skipped")
+    func currentEntryWithAnAddedOne() {
+        // 1 was skipped, 2 is done to plan, 3 was added and done first.
+        let workout = workout([[], [13, 14], [10, 11, 12]])
+        #expect(workout.currentEntryId { $0.id == 3 ? nil : 2 } == 1)
+    }
 }

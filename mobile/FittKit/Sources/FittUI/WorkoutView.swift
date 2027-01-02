@@ -35,7 +35,7 @@ struct WorkoutView: View {
     /// What is typed in the notes field. Saved when the field loses focus and
     /// again before the workout is finished.
     @State private var notes = ""
-    /// The exercise waiting for a yes before it is removed with its sets.
+    /// The exercise waiting for a yes before it is removed.
     @State private var removing: ExerciseEntry?
     /// The set that was just saved. Its tile is lit for a moment, then settles.
     @State private var justLogged: Int64?
@@ -47,6 +47,7 @@ struct WorkoutView: View {
 
     var body: some View {
         if let session = model.activeSession {
+            let current = session.currentEntryId { target(for: $0)?.sets }
             ThemedList {
                 Section {
                     WorkoutProgressCard(session: session, plannedSets: plannedSets(in: session))
@@ -80,7 +81,7 @@ struct WorkoutView: View {
                             }
                         }
                         NextSetRow(
-                            entry: entry, drafts: drafts,
+                            entry: entry, drafts: drafts, isCurrent: entry.id == current,
                             justLogged: entry.sets.contains { $0.id == justLogged }, focus: $focus
                         ) { celebrate(entryId: entry.id) }
                     } header: {
@@ -238,7 +239,9 @@ struct WorkoutView: View {
                     Task { await model.removeExercise(entryId: entry.id) }
                 }
             } message: { entry in
-                Text("The \(entry.sets.count) \(entry.sets.count == 1 ? "set" : "sets") you logged for it will be deleted.")
+                Text(entry.sets.isEmpty
+                    ? "Nothing has been logged for it yet."
+                    : "The \(entry.sets.count) \(entry.sets.count == 1 ? "set" : "sets") you logged for it will be deleted.")
             }
             .sheet(isPresented: $addingExercise) {
                 NavigationStack {
@@ -282,15 +285,11 @@ struct WorkoutView: View {
         session.exerciseEntries.reduce(0) { $0 + (target(for: $1)?.sets ?? 0) }
     }
 
-    /// An exercise with nothing logged goes at once. One with sets asks first,
-    /// because the sets go with it.
+    /// Always asks first. When an exercise is done the list moves, and a second
+    /// tap on Log could land on the menu of the next one.
     private func remove(_ entry: ExerciseEntry) {
         focus = nil
-        if entry.sets.isEmpty {
-            Task { await model.removeExercise(entryId: entry.id) }
-        } else {
-            removing = entry
-        }
+        removing = entry
     }
 
     /// The sets and reps the plan prescribes for this exercise, when the
@@ -307,6 +306,7 @@ private struct NextSetRow: View {
     @Environment(AppModel.self) private var model
     let entry: ExerciseEntry
     let drafts: TypedSetRows
+    let isCurrent: Bool
     let justLogged: Bool
     let focus: FocusState<WorkoutField?>.Binding
     /// Called once the set is saved.
@@ -321,7 +321,7 @@ private struct NextSetRow: View {
         )
         SetForm(
             draft: draft, entry: entry, units: model.units, isWorking: model.isWorking,
-            justLogged: justLogged, focus: focus
+            isCurrent: isCurrent, justLogged: justLogged, focus: focus
         ) {
             // Read at the tap, so the set is the one the button named: the ruler
             // may still be running.
