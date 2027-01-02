@@ -1,0 +1,27 @@
+# ADR-0004: Food and Meals Belong to Nutrition
+
+Status: Accepted  
+Date: 2027-01-01
+
+## Decision
+
+FITT gets a food log: a food database, barcode lookup, a diary with meals, saved meals and recipes. All of it belongs to the Nutrition module, in the backend package `com.fitt.nutrition`.
+
+This amends ADR-0002, which kept food databases, barcodes and meals out of Nutrition, and ADR-0003, which left the food database and barcode scanning out of the v1 models.
+
+## Context
+
+Version 1 left food out to keep the first release small. Calorie goals have shipped since then, and a goal without a way to log food sends people to another app for the other half.
+
+## Rules
+
+- The calorie goal stays in Identity and body weight stays in Measurements. Nutrition reads both through their services, never their tables.
+- Inside Nutrition, every part that needs a food asks `FoodLookup`. Where a food comes from is the business of one `FoodSource` each.
+- A number the source does not give is stored and sent as null, never as zero.
+- A food is stored by weight or by volume. One is turned into the other only with a measure that belongs to that food.
+- Diary entries and recipe items keep their own copy of the numbers, so a past day never changes when a food does.
+
+## Consequences
+
+- Nutrition becomes the largest module by stored rows, most of them shared food data that belongs to no user.
+- Copied numbers take more space than a reference would. In return a changed or deleted food cannot rewrite history.

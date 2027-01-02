@@ -1,5 +1,6 @@
 package com.fitt.workouts.dto;
 
+import com.fitt.shared.dto.ClientIds;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;

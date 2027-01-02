@@ -1,7 +1,8 @@
 # ADR-0003: V1 Domain Models Approved
 
 Status: Accepted  
-Date: 2025-12-24
+Date: 2025-12-24  
+Amended: 2027-01-01 by ADR-0004, which adds the food database and barcodes
 
 ## Decision
 

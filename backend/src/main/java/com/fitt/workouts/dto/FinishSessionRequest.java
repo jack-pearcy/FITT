@@ -1,5 +1,6 @@
 package com.fitt.workouts.dto;
 
+import com.fitt.shared.dto.ClientIds;
 import jakarta.validation.constraints.Pattern;
 import java.time.Instant;
 
