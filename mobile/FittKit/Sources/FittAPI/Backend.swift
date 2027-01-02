@@ -384,20 +384,22 @@ public struct Backend: Sendable {
     }
 
     // MARK: Transport
+    // `get`, `send`, `perform` and `NoBody` are not private, so that a group of
+    // routes can live in a file of its own, such as Backend+Food.swift.
 
     /// Mirrors the backend `CoachConsentRequest` record.
     private struct CoachConsentGrant: Encodable {
         let version: Int
     }
 
-    private struct NoBody: Encodable {}
+    struct NoBody: Encodable {}
 
     /// Mirrors the backend `UpdateUnitsRequest` record.
     private struct UnitsChange: Encodable {
         let unitsPreference: UnitsPreference
     }
 
-    private func get<Response: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> Response {
+    func get<Response: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> Response {
         try await send("GET", path, query: query, body: nil as NoBody?, authenticated: true)
     }
 
@@ -406,7 +408,7 @@ public struct Backend: Sendable {
         _ = try await perform("POST", path, body: body, authenticated: true)
     }
 
-    private func send<Response: Decodable>(
+    func send<Response: Decodable>(
         _ method: String,
         _ path: String,
         query: [URLQueryItem] = [],
@@ -440,7 +442,7 @@ public struct Backend: Sendable {
     /// token that has expired is renewed first, and one the server rejects is
     /// renewed and the request sent once more. A 401 means the server did nothing
     /// with the request, so sending it again is safe even for a write.
-    private func perform(
+    func perform(
         _ method: String,
         _ path: String,
         query: [URLQueryItem] = [],
