@@ -50,6 +50,7 @@ public final class SystemRestAlerts: RestAlerts {
 /// Settings kept on this device only.
 public struct DeviceSettings: Sendable {
     private static let restLengthKey = "restLength"
+    private static let hapticsOnKey = "hapticsOn"
     // UserDefaults is documented as safe to use from any thread.
     private nonisolated(unsafe) let defaults: UserDefaults
 
@@ -64,5 +65,11 @@ public struct DeviceSettings: Sendable {
             return stored > 0 ? RestTimer.clamped(stored) : RestTimer.defaultLength
         }
         nonmutating set { defaults.set(RestTimer.clamped(newValue), forKey: Self.restLengthKey) }
+    }
+
+    /// Whether the app may be felt. On until the user turns it off.
+    public var hapticsOn: Bool {
+        get { defaults.object(forKey: Self.hapticsOnKey) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Self.hapticsOnKey) }
     }
 }

@@ -9,6 +9,8 @@ struct NewExerciseView: View {
 
     @State private var draft = ExerciseDraft()
     @FocusState private var nameFocused: Bool
+    /// True when `created` saves the exercise somewhere else, which is felt then.
+    var quiet = false
     let created: (Exercise) -> Void
 
     var body: some View {
@@ -64,7 +66,7 @@ struct NewExerciseView: View {
     private func save() {
         nameFocused = false
         Task {
-            if let exercise = await model.createExercise(draft) {
+            if let exercise = await model.createExercise(draft, quiet: quiet) {
                 dismiss()
                 created(exercise)
             }
