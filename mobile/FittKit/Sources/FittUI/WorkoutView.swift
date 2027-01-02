@@ -39,8 +39,6 @@ struct WorkoutView: View {
     @State private var removing: ExerciseEntry?
     /// The set that was just saved. Its tile is lit for a moment, then settles.
     @State private var justLogged: Int64?
-    /// Goes up by one for each saved set, which is what the haptic listens to.
-    @State private var loggedCount = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focus: WorkoutField?
 
@@ -157,7 +155,7 @@ struct WorkoutView: View {
                         Task {
                             // Notes that cannot be saved keep the workout open, so
                             // they are not lost with the screen.
-                            if await model.saveNotes(notes) {
+                            if await model.saveNotes(notes, asked: true) {
                                 await model.finishWorkout()
                             }
                         }
@@ -192,7 +190,6 @@ struct WorkoutView: View {
             .motion(value: session)
             .motion(value: model.suggestions)
             .motion(Theme.quick, value: justLogged)
-            .sensoryFeedback(.success, trigger: loggedCount)
             .scrollDismissesKeyboard(.interactively)
             // Rest after a set. Out of the way while the keyboard is up, where
             // the Done bar takes the bottom.
@@ -243,7 +240,7 @@ struct WorkoutView: View {
             }
             .sheet(isPresented: $addingExercise) {
                 NavigationStack {
-                    ExercisePickerView { exercise in
+                    ExercisePickerView(savesChoice: true) { exercise in
                         addingExercise = false
                         Task { await model.addExercise(exercise) }
                     }
@@ -275,7 +272,10 @@ struct WorkoutView: View {
             get: { drafts.row(entryId: entry.id, units: model.units) ?? prefill(for: entry) },
             set: { drafts.set($0, entryId: entry.id, units: model.units) }
         )
-        SetForm(draft: draft, entry: entry, units: model.units, isWorking: model.isWorking, focus: $focus) {
+        SetForm(
+            draft: draft, entry: entry, units: model.units, isWorking: model.isWorking,
+            justLogged: entry.sets.contains { $0.id == justLogged }, focus: $focus
+        ) {
             Task {
                 // The values stay in the row after a save: the next set is
                 // usually the same weight and reps.
@@ -304,7 +304,6 @@ struct WorkoutView: View {
         guard let newest = model.activeSession?.exerciseEntries
             .first(where: { $0.id == entryId })?.sets.map(\.id).max()
         else { return }
-        loggedCount += 1
         justLogged = newest
         Task {
             try? await Task.sleep(for: .milliseconds(650))

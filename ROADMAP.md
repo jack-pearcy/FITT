@@ -220,7 +220,13 @@ Completed this phase (as of 2026-11-16):
   short review of recent training written by Claude through the Anthropic API. The model receives exercise
   names, muscle groups, completed sets, how many days ago each session was, and the goal direction; never
   ids, email, dates, notes or body data. Five reviews per user per day. It is off unless FITT_COACH_API_KEY
-  is set. Tried once against the live API. There is no app screen yet.
+  is set.
+  - It needs the user's stored agreement (PR #256). Without it nothing is read or sent, and deleting the
+    account deletes it.
+  - Exercise names are sent as quoted labels, and the model has safety rules (PR #257). The model has no
+    tools, so an answer is only text. Two hostile names, ten real answers each: none broke a rule.
+  - The iPhone app has the coach screen (PR #258, PR #259). Not checked yet: a real phone, and VoiceOver
+    by ear. The web app has no coach.
 - A public website shipped (PR #117, PR #118, PR #119). fittapp.dev is now a landing page in the app's
   colors, with a privacy policy and a support page: plain HTML and CSS, no scripts, no cookies. The web
   app starts at /login. The app icon's waist was slimmed in the same batch.
@@ -288,14 +294,13 @@ V9), not the five this section used to name.
 - Not checked: a sign-in from the app against production. The coach is off until FITT_COACH_API_KEY is set
   on the server.
 
-Deployed again 2026-11-21 (40ac2d3) and 2026-11-23 (14c1bce, everything through PR #139). Main is ahead
-of production by two-step sign-in, the device codes, the motion work, the watch app and the dependency
-batch. The next deploy runs two migrations, V10 and V11.
+Deployed again 2026-11-21 (40ac2d3) and 2026-11-23 (14c1bce, everything through PR #139). The
+deploy of 2026-12-03 (4222ffc) brought the server side of two-step sign-in and the device codes.
 
 Remaining in this phase:
 - Upload a TestFlight build, after a sign-in from the app against production. The production server
   needs its own FITT_COACH_API_KEY for the coach.
-- A coach screen in the app.
+- Turn the coach on for some testers: the key with a spend limit, a deploy, and a check on a real phone.
 - Two-step sign-in: the app and web screens, passkeys, and the second step on password change and
   account deletion. Production needs its own FITT_MFA_ENCRYPTION_KEY before it can be turned on.
 - The watch app: connecting from the phone, a list of connected devices, and the workout screens.

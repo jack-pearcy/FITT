@@ -18,15 +18,19 @@ struct PlanFormView: View {
     /// The form as it opened. The draft has changes once it differs from this.
     @State private var original: PlanDraft
     /// True when the form opened with changes kept from an earlier visit.
-    @State private var restored = false
-    @State private var checkedForKeptDraft = false
+    @State private var restored: Bool
     @State private var confirmingDiscard = false
 
-    init(editing plan: WorkoutPlan? = nil) {
+    /// `kept` holds the changes left unsaved last time. They are in place from the
+    /// first frame: put in once the form is on screen, they would lay the list out
+    /// again while the sheet rises, squeezed into a narrow column.
+    init(editing plan: WorkoutPlan? = nil, kept: PlanDraft? = nil) {
         editingPlanId = plan?.id
         let start = plan.map(PlanDraft.init(plan:)) ?? PlanDraft()
-        _draft = State(initialValue: start)
+        let unsaved = kept.flatMap { $0 == start ? nil : $0 }
+        _draft = State(initialValue: unsaved ?? start)
         _original = State(initialValue: start)
+        _restored = State(initialValue: unsaved != nil)
     }
 
     private var hasChanges: Bool { draft != original }
@@ -70,7 +74,7 @@ struct PlanFormView: View {
                     .accessibilityIdentifier("split")
                     .quietValue()
 
-                    Stepper("Days a week: \(draft.daysPerWeek)", value: $draft.daysPerWeek, in: PlanDraft.daysPerWeek)
+                    Stepper("Days a week: \(draft.daysPerWeek)", value: $draft.daysPerWeek.stepped(model.haptics), in: PlanDraft.daysPerWeek)
                         .accessibilityIdentifier("daysPerWeek")
                 }
 
@@ -109,12 +113,12 @@ struct PlanFormView: View {
                             Spacer()
                             // A section cannot be dragged, so a day moves one place at a time.
                             Button("Move Day Earlier", systemImage: "chevron.up") {
-                                withAnimation(Theme.spring) { draft.moveDay(day.id, by: -1) }
+                                draft.moveDay(day.id, by: -1)
                             }
                             .disabled(!draft.canMoveDay(day.id, by: -1))
                             .accessibilityIdentifier("moveDayEarlier.\(index)")
                             Button("Move Day Later", systemImage: "chevron.down") {
-                                withAnimation(Theme.spring) { draft.moveDay(day.id, by: 1) }
+                                draft.moveDay(day.id, by: 1)
                             }
                             .disabled(!draft.canMoveDay(day.id, by: 1))
                             .accessibilityIdentifier("moveDayLater.\(index)")
@@ -134,6 +138,10 @@ struct PlanFormView: View {
                 ErrorSection()
             }
             .scrollDismissesKeyboard(.interactively)
+            // Days and exercises slide when one is added, moved or removed, and
+            // typing moves nothing.
+            .motion(value: draft.layout)
+            .motion(value: restored)
             .canvas()
             .navigationTitle(editingPlanId == nil ? "New Plan" : "Edit Plan")
             #if os(iOS)
@@ -171,22 +179,8 @@ struct PlanFormView: View {
                 Button("Keep Editing", role: .cancel) {}
             }
         }
-        .onAppear {
-            model.clearErrors()
-            restoreKeptDraft()
-        }
+        .onAppear { model.clearErrors() }
         .interactiveDismissDisabled(model.isWorking || hasChanges)
-    }
-
-    /// Opens the form with the changes left unsaved last time, once per opening.
-    /// The exercise picker brings this view back on screen, so it must not run again.
-    private func restoreKeptDraft() {
-        guard !checkedForKeptDraft else { return }
-        checkedForKeptDraft = true
-        if let kept = model.savedPlanDraft(editing: editingPlanId), kept != original {
-            draft = kept
-            restored = true
-        }
     }
 
     private func keepOrDropDraft() {
@@ -225,16 +219,22 @@ struct PlanFormView: View {
     }
 }
 
+extension PlanDraft {
+    /// The ids of the days and their exercises, in order.
+    var layout: [[UUID]] { days.map { [$0.id] + $0.slots.map(\.id) } }
+}
+
 /// One exercise in a day, with its sets and reps.
 private struct SlotRow: View {
+    @Environment(AppModel.self) private var model
     @Binding var slot: PlanDraft.Slot
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(slot.exercise.name)
-            Stepper("Sets: \(slot.sets)", value: $slot.sets, in: PlanDraft.sets)
+            Stepper("Sets: \(slot.sets)", value: $slot.sets.stepped(model.haptics), in: PlanDraft.sets)
                 .font(.subheadline)
-            Stepper("Reps: \(slot.reps)", value: $slot.reps, in: PlanDraft.reps)
+            Stepper("Reps: \(slot.reps)", value: $slot.reps.stepped(model.haptics), in: PlanDraft.reps)
                 .font(.subheadline)
         }
     }
@@ -246,10 +246,12 @@ struct ExercisePickerView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var creating = false
+    /// True when `choose` saves the exercise to the server at once.
+    var savesChoice = false
     let choose: (Exercise) -> Void
 
     var body: some View {
-        Group {
+        ZStack {
             if let exercises = model.exercises {
                 let groups = ExerciseCatalog.groups(exercises, matching: query)
                 if groups.isEmpty {
@@ -278,9 +280,11 @@ struct ExercisePickerView: View {
                     }
                 }
             } else {
-                ProgressView()
+                SkeletonList()
             }
         }
+        .motion(value: model.exercises == nil)
+        .movesMessages()
         .canvas()
         .navigationTitle("Add Exercise")
         .searchable(text: $query, prompt: "Search exercises")
@@ -295,7 +299,7 @@ struct ExercisePickerView: View {
         }
         .sheet(isPresented: $creating) {
             // A new exercise is made to be used, so it is chosen straight away.
-            NewExerciseView { exercise in choose(exercise) }
+            NewExerciseView(quiet: savesChoice) { exercise in choose(exercise) }
         }
         .task {
             if model.exercises == nil {

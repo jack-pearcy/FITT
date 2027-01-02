@@ -19,7 +19,7 @@ struct WeightView: View {
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if let entries = model.weightEntries {
                     if entries.isEmpty {
                         ContentUnavailableView {
@@ -85,6 +85,8 @@ struct WeightView: View {
                     SkeletonList()
                 }
             }
+            .motion(value: model.weightEntries == nil)
+            .movesMessages()
             .canvas()
             .navigationTitle("Weight")
             .toolbar {

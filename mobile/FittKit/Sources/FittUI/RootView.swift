@@ -36,7 +36,7 @@ public struct RootView: View {
     }
 
     public var body: some View {
-        Group {
+        ZStack {
             switch model.phase {
             case .loading:
                 // A Keychain that could not be read at launch leaves a message
@@ -57,7 +57,10 @@ public struct RootView: View {
         }
         // One screen fades into the next, so signing in or out is not a hard cut.
         .motion(value: model.phase)
+        .motion(value: model.onboardingComplete)
+        .playsHaptics(model.haptics)
         .environment(model)
+        .environment(model.haptics)
         .fittTheme()
         .task { await model.start() }
     }
@@ -88,12 +91,12 @@ private struct SignedInView: View {
         } else {
             // Onboarding has no tabs, so it carries its own way out.
             NavigationStack {
-                Group {
+                ZStack {
                     if let onboarding = model.onboarding {
                         if onboarding.biometricsComplete {
-                            GoalsStepView()
+                            GoalsStepView().entrance(.forward)
                         } else {
-                            BiometricsStepView()
+                            BiometricsStepView().entrance(.firstStep)
                         }
                     } else {
                         OnboardingUnknownView(
@@ -110,6 +113,8 @@ private struct SignedInView: View {
                         )
                     }
                 }
+                // Step two comes in from the side, as a pushed screen does.
+                .motion(value: model.onboarding?.biometricsComplete)
                 // The loading and failed states have no title of their own to hang this on.
                 .canvas()
                 .toolbar {
