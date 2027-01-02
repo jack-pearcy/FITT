@@ -53,11 +53,11 @@ struct RestBar: View {
                 .lineLimit(1)
                 .fixedSize()
             }
-            // Full width in both layouts, so the bar covers the list behind it.
+            // Full width in both layouts, so the buttons keep their place.
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.m)
-            .glassBar()
+            .floatingBar()
             // The digits roll from one second to the next.
             .motion(Theme.quick, value: Int(left.rounded(.up)))
         }

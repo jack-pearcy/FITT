@@ -52,20 +52,16 @@ extension View {
     }
 }
 
-/// The main action of a screen: a filled accent bar that gives a little under the finger.
+/// The main action of a screen: a wide accent key that sinks under the finger.
 struct PrimaryButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.headline)
             .foregroundStyle(Theme.canvas)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(Theme.accent, in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.4)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .animation(Theme.animation(Theme.quick, reduceMotion: reduceMotion), value: configuration.isPressed)
+            .modifier(KeySurface(
+                shape: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous),
+                tone: .accent, isPressed: configuration.isPressed))
     }
 }
 
@@ -98,25 +94,19 @@ struct SkeletonList: View {
     }
 }
 
-/// A small filled action inside a row, such as Log beside the fields of a set.
+/// A small accent key inside a row, such as Log beside the fields of a set.
 struct PillButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(Theme.canvas)
             .padding(.horizontal, Theme.Space.m)
             .padding(.vertical, 6)
-            .background(Theme.accent, in: Capsule())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.4)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
-            .animation(Theme.animation(Theme.quick, reduceMotion: reduceMotion), value: configuration.isPressed)
+            .modifier(KeySurface(shape: Capsule(), tone: .accent, isPressed: configuration.isPressed))
     }
 }
 
-/// How far along something is: a track with the accent filling it from the left.
+/// How far along something is: a sunken track with the accent filling it from the left.
 /// The fill grows from nothing when the bar first shows, and glides on a change.
 struct ProgressBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -133,7 +123,7 @@ struct ProgressBar: View {
                 .opacity(shown > 0 ? 1 : 0)
         }
         .frame(height: 6)
-        .background(Theme.well, in: Capsule())
+        .background(SunkenSurface(shape: Capsule()))
         .onAppear { set(fraction) }
         .onChange(of: fraction) { _, new in set(new) }
         .accessibilityHidden(true)
@@ -164,10 +154,11 @@ extension View {
     }
 
     /// A row that stands on the canvas with no card behind it, for a card or a
-    /// button that brings its own surface.
-    func bareRow() -> some View {
+    /// button that brings its own surface. The list clips a row, so the space
+    /// under it is where its shadow falls. Text with no shadow needs none.
+    func bareRow(shadow: Bool = true) -> some View {
         self
-            .listRowInsets(EdgeInsets())
+            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: shadow ? Theme.Space.m : 0, trailing: 0))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
     }

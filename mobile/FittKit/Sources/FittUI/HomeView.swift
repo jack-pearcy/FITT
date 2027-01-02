@@ -72,7 +72,7 @@ private struct NextLiftCard: View {
                             .foregroundStyle(Theme.accent)
                             .padding(.horizontal, Theme.Space.s)
                             .padding(.vertical, 3)
-                            .background(Theme.well, in: Capsule())
+                            .background(Theme.sunken, in: Capsule())
                     }
                 }
                 Text(day.dayLabel)
@@ -289,7 +289,7 @@ struct TodayView: View {
                     .bareRow()
                     emptyStartButton
                         .frame(maxWidth: .infinity)
-                        .bareRow()
+                        .bareRow(shadow: false)
                 } footer: {
                     if let message = model.errorMessage {
                         Text(message)
