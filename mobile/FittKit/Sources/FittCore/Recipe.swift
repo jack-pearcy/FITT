@@ -199,7 +199,7 @@ public struct RecipeDraft: Codable, Equatable, Sendable {
 extension NutrientTotals {
     /// Adds up what is known, as the server does: a number that no food has stays
     /// missing, and the sum of nothing is zero.
-    init(of foods: [Nutrients], dividedBy parts: Decimal) {
+    init(of foods: [Nutrients], dividedBy parts: Decimal = 1) {
         func sum(_ nutrient: Nutrient) -> Decimal? {
             let values = foods.compactMap { $0[nutrient] }
             return values.isEmpty && !foods.isEmpty ? nil : (values.reduce(0, +) / parts).rounded(scale: 3)
