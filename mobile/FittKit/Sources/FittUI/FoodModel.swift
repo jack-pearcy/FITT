@@ -64,7 +64,10 @@ public final class FoodModel {
     private var days: [CalendarDate: DiaryDay] = [:]
     /// Goes up with each change the server has stored, so a read that was sent
     /// before it can be told apart.
-    @ObservationIgnored private var changes = 0
+    private(set) var changes = 0
+    /// Goes up when the Food tab is opened on today from elsewhere, so a screen that
+    /// was left open there makes way.
+    private(set) var openings = 0
     /// True while a form is open over the day. The day does not move on under it.
     @ObservationIgnored public var isAdding = false {
         didSet { if !isAdding { refreshToday() } }
@@ -150,10 +153,16 @@ public final class FoodModel {
         show(date.adding(days: forward ? 1 : -1))
     }
 
-    /// `felt` is false when the tap opened the Food tab: opening a screen has no haptic.
-    public func showToday(felt: Bool = true) { show(today, felt: felt) }
+    public func showToday() { show(today) }
 
-    private func show(_ new: CalendarDate, felt: Bool = true) {
+    /// For a tap that opens the Food tab. Opening a screen has no haptic.
+    func openToday() {
+        openings += 1
+        show(today, felt: false)
+    }
+
+    /// `felt` is false too for a day that was opened from another screen.
+    func show(_ new: CalendarDate, felt: Bool = true) {
         guard new != date else { return }
         sendDelete()
         movedForward = new > date

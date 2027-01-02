@@ -61,7 +61,7 @@ struct HomeView: View {
     }
 
     private func openFood() {
-        model.food.showToday(felt: false)
+        model.food.openToday()
         tab = .food
     }
 }
