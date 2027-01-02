@@ -7,7 +7,7 @@ import Foundation
 /// Weight and volume only meet through a measure of the food itself: when one cup
 /// is 33 g, a tablespoon is a sixteenth of that. Nothing is treated as water.
 extension Food {
-    private static let maxQuantity: Decimal = 99_999
+    static let maxQuantity: Decimal = 99_999
     private static let maxBasisAmount: Decimal = 100_000
     private static let maxEntryKcal: Decimal = 20_000
     private static let maxStored = Decimal(string: "999999.999")!
@@ -46,6 +46,13 @@ extension Food {
             throw ValidationFailure(fields: ["quantity": "That amount is too large for one entry"])
         }
         return result
+    }
+
+    /// The same amount before it is rounded, for going from one unit to another. Nil
+    /// for one the server does not take.
+    func exactAmount(of amount: FoodQuantity) -> Decimal? {
+        guard (try? basisAmount(of: amount)) != nil else { return nil }
+        return try? one(amount.unit, label: amount.unitLabel, times: amount.quantity)
     }
 
     private func one(_ unit: FoodUnit, label: String?, times quantity: Decimal) throws(ValidationFailure) -> Decimal {
