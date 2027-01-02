@@ -131,19 +131,21 @@ struct PillButtonStyle: ButtonStyle {
     }
 }
 
-/// How far along something is: a sunken track with the accent filling it from the left.
+/// How far along something is: a sunken track filling from the left.
 /// The fill grows from nothing when the bar first shows, and glides on a change.
 struct ProgressBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// From 0 to 1. Anything outside is clamped.
     let fraction: Double
+    /// White for a second bar beside the accent one.
+    var color = Theme.accent
     @State private var shown: Double = 0
 
     var body: some View {
         // One reader for one bar. It is never used inside a repeated row.
         GeometryReader { proxy in
             Capsule()
-                .fill(Theme.accent)
+                .fill(color)
                 .frame(width: max(proxy.size.height, proxy.size.width * shown))
                 .opacity(shown > 0 ? 1 : 0)
         }
@@ -186,5 +188,14 @@ extension View {
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: shadow ? Theme.Space.m : 0, trailing: 0))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
+    }
+
+    /// A section of cards, as near to its neighbors as cards are. Goes on a `Section`.
+    func closeToNext() -> some View {
+        #if os(iOS)
+        listSectionSpacing(Theme.Space.s)
+        #else
+        self
+        #endif
     }
 }
