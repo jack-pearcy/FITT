@@ -58,8 +58,6 @@ struct RestBar: View {
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.m)
             .glassBar()
-            // A light tap when rest runs out while the screen is open.
-            .sensoryFeedback(.success, trigger: over) { _, isOver in isOver }
             // The digits roll from one second to the next.
             .motion(Theme.quick, value: Int(left.rounded(.up)))
         }

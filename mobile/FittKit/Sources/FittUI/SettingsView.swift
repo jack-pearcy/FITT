@@ -2,8 +2,8 @@ import FittCore
 import SwiftUI
 
 /// Settings, reached from Account: the units every weight is shown in, the rest
-/// length, the switch that stops sharing workouts with the coach, and the body
-/// measures saved at onboarding.
+/// length, the haptics switch, the switch that stops sharing workouts with the
+/// coach, and the body measures saved at onboarding.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var isEditing = false
@@ -22,6 +22,8 @@ struct SettingsView: View {
             setUnits: { chosen in Task { await model.setUnits(chosen) } },
             restLength: model.restLength,
             setRestLength: { model.setRestLength($0) },
+            hapticsOn: model.haptics.isOn,
+            setHapticsOn: { model.haptics.setOn($0) },
             edit: { isEditing = true },
             // The coach's section can stand beside the failure, with one of its own.
             retry: {
@@ -60,6 +62,8 @@ struct SettingsContent: View {
     let setUnits: (UnitsPreference) -> Void
     var restLength: TimeInterval = RestTimer.defaultLength
     var setRestLength: (TimeInterval) -> Void = { _ in }
+    var hapticsOn = true
+    var setHapticsOn: (Bool) -> Void = { _ in }
     let edit: () -> Void
     let retry: () async -> Void
     /// Nil in the previews of the other sections.
@@ -157,6 +161,14 @@ struct SettingsContent: View {
                     Text("Rest timer").sectionLabel()
                 } footer: {
                     Text("Starts after each set you log. Kept on this phone only.")
+                }
+
+                Section {
+                    Toggle("Haptics", isOn: Binding(get: { hapticsOn }, set: { setHapticsOn($0) }))
+                        .tint(Theme.accent)
+                        .accessibilityIdentifier("haptics")
+                } footer: {
+                    Text("A tap you can feel when something is saved, fails or ends. Kept on this phone only.")
                 }
 
                 coach

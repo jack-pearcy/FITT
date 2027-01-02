@@ -101,6 +101,9 @@ public final class AppModel {
     /// status read that was sent before it can be told apart.
     @ObservationIgnored private var coachChanges = 0
 
+    /// What the user feels. The root view plays it.
+    public let haptics: HapticEvents
+
     public var onboardingComplete: Bool? { onboarding?.onboardingComplete }
 
     private let backend: Backend
@@ -125,6 +128,8 @@ public final class AppModel {
     /// The permission question and the scheduling that follows it. Kept so a
     /// newer rest, or a skip, can stop an older one that is still waiting.
     private(set) var restAlertTask: Task<Void, Never>?
+    /// Waits for the running rest to end, so its end is felt on any screen.
+    private(set) var restEndTask: Task<Void, Never>?
 
     public init(
         backend: Backend,
@@ -145,6 +150,7 @@ public final class AppModel {
         self.reviewWait = reviewWait
         self.deviceSettings = deviceSettings
         self.restLength = deviceSettings.restLength
+        self.haptics = HapticEvents(deviceSettings: deviceSettings)
         self.now = now
         self.pause = pause
     }
@@ -189,7 +195,7 @@ public final class AppModel {
         notice = nil
         if let problem = PasswordRule.problem(with: password) {
             errorMessage = nil
-            fieldErrors = ["password": problem]
+            refuse(["password": problem])
             return
         }
         await authenticate { try await self.backend.register(Credentials(email: email, password: password)) }
@@ -207,10 +213,12 @@ public final class AppModel {
             refreshToken = try tokenStore.read()?.refreshToken
         } catch {
             errorMessage = Self.keychainLockedMessage
+            haptics.play(.failed)
             return
         }
         if !endSession(onlyIfForgotten: true) {
             errorMessage = "This device could not forget the session. Try signing out again."
+            haptics.play(.failed)
         }
         // The server ends the login either way: the user asked to leave, and a token
         // this device could not delete then dies at its next refresh.
@@ -227,14 +235,14 @@ public final class AppModel {
         guard case .signedIn = phase else { return false }
         clearErrors()
         guard !password.isEmpty else {
-            fieldErrors = ["password": "Enter your password"]
+            refuse(["password": "Enter your password"])
             return false
         }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var deleted = false
         // A deletion that lands after sign-out must not end the next user's session.
-        let stillCurrent = await load { userId in
+        let stillCurrent = await load(asked: true) { userId in
             try await self.backend.deleteAccount(AccountDeletion(password: password), userId: userId)
             deleted = true
         }
@@ -243,6 +251,7 @@ public final class AppModel {
         // the Keychain could not delete it: the next launch is refused anyway.
         endSession()
         notice = "Your account was deleted."
+        haptics.play(.removed)
         return true
     }
 
@@ -262,7 +271,7 @@ public final class AppModel {
             problems["newPassword"] = "New password must be different from the current one"
         }
         guard problems.isEmpty else {
-            fieldErrors = problems
+            refuse(problems)
             return false
         }
         let epoch = startWorking()
@@ -270,7 +279,7 @@ public final class AppModel {
         var issued: SessionTokens?
         // A new pair that lands after sign-out belongs to an ended session: storing
         // it would bring that account back at the next launch.
-        let stillCurrent = await load { userId in
+        let stillCurrent = await load(asked: true) { userId in
             issued = try await self.backend.changePassword(
                 PasswordChange(currentPassword: current, newPassword: new), userId: userId)
         }
@@ -291,8 +300,10 @@ public final class AppModel {
             // the old one. Without the new pair there is no session to continue.
             endSession()
             errorMessage = "Password changed, but this device could not save the session. Sign in again."
+            haptics.play(.failed)
             return false
         }
+        haptics.play(.done)
         return true
     }
 
@@ -403,7 +414,7 @@ public final class AppModel {
         do {
             biometrics = try draft.biometrics(today: CalendarDate(now(), calendar: CalendarDate.utc))
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return
         }
         let session = sessionEpoch
@@ -422,7 +433,7 @@ public final class AppModel {
         do {
             goals = try draft.goals(units: units)
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return
         }
         await save(userId: userId) {
@@ -477,13 +488,14 @@ public final class AppModel {
         guard case .signedIn = phase, !isWorking, chosen != units else { return }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
-        await load { userId in
+        await load(asked: true) { userId in
             try await self.backend.setUnits(chosen, userId: userId)
             // Dropped after a sign-out, as in `loadBiometrics`.
             guard case .signedIn(userId) = self.phase else { return }
             self.biometricsChanges += 1
             self.units = chosen
             self.biometrics = self.biometrics?.with(units: chosen)
+            self.haptics.play(.done)
         }
     }
 
@@ -497,13 +509,13 @@ public final class AppModel {
         do {
             changed = try draft.biometrics(today: CalendarDate(now(), calendar: CalendarDate.utc))
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return false
         }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var saved = false
-        await load { userId in
+        await load(asked: true) { userId in
             try await self.backend.saveBiometrics(changed, userId: userId)
             // Dropped after a sign-out, as in `loadBiometrics`.
             guard case .signedIn(userId) = self.phase else { return }
@@ -512,6 +524,7 @@ public final class AppModel {
             self.hasNoBiometrics = false
             self.units = changed.unitsPreference
             saved = true
+            self.haptics.play(.done)
         }
         return saved
     }
@@ -540,9 +553,10 @@ public final class AppModel {
         guard case .signedIn = phase else { return }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
-        await load { userId in _ = try await self.backend.activatePlan(planId, userId: userId) }
+        let activated = await load(asked: true) { userId in _ = try await self.backend.activatePlan(planId, userId: userId) }
         // After a sign-out the reloads would be the next user's, and nobody asked for them.
         guard epoch == sessionEpoch, errorMessage == nil else { return }
+        if activated { haptics.play(.done) }
         await loadPlans()
         await loadNextLift()
     }
@@ -557,19 +571,20 @@ public final class AppModel {
         do {
             request = try draft.plan()
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return false
         }
 
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var saved = false
-        await load { userId in
+        await load(asked: true) { userId in
             try await self.backend.updatePlan(request, planId: planId, userId: userId)
             saved = true
         }
         // After a sign-out the draft key would be the next user's.
         guard saved, epoch == sessionEpoch else { return false }
+        haptics.play(.done)
         discardPlanDraft(editing: planId)
         await loadPlans()
         await loadNextLift()
@@ -584,11 +599,12 @@ public final class AppModel {
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var deleted = false
-        await load { userId in
+        await load(asked: true) { userId in
             try await self.backend.deletePlan(planId, userId: userId)
             deleted = true
         }
         guard deleted, epoch == sessionEpoch else { return false }
+        haptics.play(.removed)
         await loadPlans()
         await loadNextLift()
         return true
@@ -604,27 +620,29 @@ public final class AppModel {
 
     /// Creates the custom exercise in `draft` and returns it, or nil when it was
     /// not saved. The server's answer is the stored exercise, so it is added to
-    /// the loaded library as it is, with no second request.
-    public func createExercise(_ draft: ExerciseDraft) async -> Exercise? {
+    /// the loaded library as it is, with no second request. `quiet` is for an
+    /// exercise that is saved to the workout next: that save is the one felt.
+    public func createExercise(_ draft: ExerciseDraft, quiet: Bool = false) async -> Exercise? {
         guard case .signedIn = phase else { return nil }
         clearErrors()
         let request: NewExercise
         do {
             request = try draft.exercise()
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return nil
         }
 
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var created: Exercise?
-        await load { userId in
+        await load(asked: true) { userId in
             created = try await self.backend.createExercise(request, userId: userId)
         }
         // An exercise that lands after sign-out is not added to the next user's library.
         guard let created, epoch == sessionEpoch else { return nil }
         exercises?.append(created)
+        if !quiet { haptics.play(.done) }
         return created
     }
 
@@ -632,10 +650,11 @@ public final class AppModel {
     /// server refuses one that a plan or a logged workout uses, and its
     /// sentence saying so becomes the error message.
     public func deleteExercise(_ exerciseId: Int64) async {
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             try await self.backend.deleteExercise(exerciseId, userId: userId)
             guard current() else { return }
             self.exercises?.removeAll { $0.id == exerciseId }
+            self.haptics.play(.removed)
         }
     }
 
@@ -649,14 +668,14 @@ public final class AppModel {
         do {
             request = try draft.plan()
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return false
         }
 
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var created: WorkoutPlan?
-        await load { userId, current in
+        let finished = await load(asked: true) { userId, current in
             let plan = try await self.backend.createPlan(request, userId: userId)
             created = plan
             // After a sign-out nothing more is sent for the old user.
@@ -673,6 +692,8 @@ public final class AppModel {
         // The plan exists even if activating it failed, so the lists are
         // reloaded either way and the form closes.
         let activationProblem = errorMessage
+        // A plan that could not be made active was felt as a failure already.
+        if finished { haptics.play(.done) }
         await loadPlans()
         await loadNextLift()
         if epoch == sessionEpoch { errorMessage = errorMessage ?? activationProblem }
@@ -699,17 +720,18 @@ public final class AppModel {
         do {
             changed = try draft.goals(units: units)
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return false
         }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var saved = false
-        await load { userId in
+        await load(asked: true) { userId in
             try await self.backend.saveGoals(changed, userId: userId)
             saved = true
         }
         guard saved, epoch == sessionEpoch else { return false }
+        haptics.play(.done)
         await loadGoals()
         return true
     }
@@ -738,17 +760,18 @@ public final class AppModel {
         do {
             entry = try draft.entry(today: CalendarDate(now()), units: units)
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return false
         }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var saved = false
-        await load { userId in
+        await load(asked: true) { userId in
             _ = try await self.backend.logBodyWeight(entry, userId: userId)
             saved = true
         }
         guard saved, epoch == sessionEpoch else { return false }
+        haptics.play(.done)
         await loadWeightLog()
         return true
     }
@@ -756,11 +779,12 @@ public final class AppModel {
     public func deleteWeight(_ entryId: Int64) async {
         let session = sessionEpoch
         var deleted = false
-        await load { userId in
+        await load(asked: true) { userId in
             try await self.backend.deleteBodyWeight(entryId, userId: userId)
             deleted = true
         }
         guard deleted, session == sessionEpoch else { return }
+        haptics.play(.removed)
         await loadWeightLog()
     }
 
@@ -826,7 +850,7 @@ public final class AppModel {
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         coachProblem = nil
-        let result = await coachCall { userId in
+        let result = await coachCall(asked: true) { userId in
             if granted {
                 try await self.backend.grantCoachConsent(version: CoachConsent.version, userId: userId)
             } else {
@@ -839,8 +863,11 @@ public final class AppModel {
             coachStatus?.consentGranted = granted
             coachReviewProblem = nil
             if !granted { coachReview = nil }
+            // Taking it back is a switch, which has a tap of its own.
+            if granted { haptics.play(.done) }
         case .failure(let error)?:
             coachProblem = Self.coachProblem(error)
+            haptics.play(.failed)
             // The app has an older wording. The status then shows the update page.
             if Self.problemCode(error) == CoachConsent.versionCode { await loadCoach() }
         case nil:
@@ -856,7 +883,7 @@ public final class AppModel {
         isAskingCoach = true
         coachReviewProblem = nil
         let wait = reviewWait?.begin()
-        let result = await coachCall { try await self.backend.coachReview(userId: $0) }
+        let result = await coachCall(asked: true) { try await self.backend.coachReview(userId: $0) }
         // Before any return below, so the screen can lock again whatever came back.
         if let wait { reviewWait?.end(wait) }
         // The end of a session resets the flag, and the next session may be asking.
@@ -867,10 +894,14 @@ public final class AppModel {
             coachChanges += 1
             coachStatus?.reviewsLeft = review.reviewsLeft
             // Not shown to a user who took the agreement back while it was out.
-            if coachStatus?.consentGranted == true { coachReview = review }
+            if coachStatus?.consentGranted == true {
+                coachReview = review
+                haptics.play(.done)
+            }
             // The answer does not say when the next review comes back.
             if review.reviewsLeft == 0 { await loadCoach() }
         case .failure(let error)?:
+            haptics.play(.failed)
             if Self.problemCode(error) == CoachConsent.requiredCode {
                 // Taken back on another device, or given to an older wording. The
                 // status knows which, and the page it leads to is the message.
@@ -891,7 +922,8 @@ public final class AppModel {
 
     /// Runs one coach call for the signed-in user. Nil when nobody is waiting for
     /// the answer: the session ended while it was out, or its screen went away.
-    private func coachCall<Answer>(_ call: (Int64) async throws -> Answer) async -> Result<Answer, any Error>? {
+    /// With `asked`, a refusal that ends the session is felt: no failure comes back to say so.
+    private func coachCall<Answer>(asked: Bool = false, _ call: (Int64) async throws -> Answer) async -> Result<Answer, any Error>? {
         guard case .signedIn(let userId) = phase else { return nil }
         let session = sessionEpoch
         do {
@@ -904,6 +936,7 @@ public final class AppModel {
                 return nil
             case .unauthorized:
                 show(.unauthorized, duringSignIn: false, session: session)
+                if asked { haptics.play(.failed) }
                 return nil
             default:
                 return .failure(error)
@@ -1004,11 +1037,12 @@ public final class AppModel {
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var deleted = false
-        await load { userId in
+        await load(asked: true) { userId in
             try await self.backend.deleteSession(sessionId, userId: userId)
             deleted = true
         }
         guard deleted, epoch == sessionEpoch else { return false }
+        haptics.play(.removed)
         history?.removeAll { $0.id == sessionId }
         // Suggestions are worked out from the finished sessions.
         suggestions = [:]
@@ -1027,18 +1061,19 @@ public final class AppModel {
         do {
             set = EditedSet(try draft.loggedSet(units: units))
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return false
         }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var saved = false
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             let updated = try await self.backend.updateSet(set, setId: setId, entryId: entryId, sessionId: sessionId, userId: userId)
             // An edit that lands after sign-out stays out of the next user's history.
             guard current() else { return }
             self.store(updated)
             saved = true
+            self.haptics.play(.done)
         }
         // Suggestions are worked out from the finished sessions.
         if saved { suggestions = [:] }
@@ -1054,18 +1089,19 @@ public final class AppModel {
         do {
             edit = try SessionEdit(startedAt: startedAt, finishedAt: finishedAt, notes: notes)
         } catch {
-            fieldErrors = error.fields
+            refuse(error.fields)
             return false
         }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var saved = false
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             let updated = try await self.backend.updateSession(edit, sessionId: sessionId, userId: userId)
             // As in `editSet`.
             guard current() else { return }
             self.store(updated)
             saved = true
+            self.haptics.play(.done)
         }
         guard saved, epoch == sessionEpoch else { return false }
         suggestions = [:]
@@ -1100,10 +1136,11 @@ public final class AppModel {
         guard case .signedIn = phase, !isWorking else { return }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             try await self.backend.setProgressionModel(model, userId: userId)
             guard current() else { return }
             self.suggestions = [:]
+            self.haptics.play(.done)
             let stored = try await self.backend.progressionModel(userId: userId)
             guard current() else { return }
             self.progressionModel = stored
@@ -1194,7 +1231,7 @@ public final class AppModel {
     }
 
     /// True when the last start found a workout already open and resumed it.
-    private var resumedLastStart = false
+    private(set) var resumedLastStart = false
 
     /// The id of each write the user asked for and the server has not answered
     /// yet, by what the write is. A retry of the same write after a failure,
@@ -1220,7 +1257,7 @@ public final class AppModel {
         fieldErrors = [:]
         let epoch = startWorking()
         var resumed: WorkoutSession?
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             let open: WorkoutSession?
             do {
                 open = try await self.backend.openSession(userId: userId)
@@ -1232,6 +1269,7 @@ public final class AppModel {
             guard current() else { return }
             if let open {
                 self.activeSession = open
+                self.haptics.play(.started)
                 resumed = open
                 return
             }
@@ -1243,11 +1281,13 @@ public final class AppModel {
                 let named = try await self.backend.session(openSessionId, userId: userId)
                 guard current() else { return }
                 self.activeSession = named
+                self.haptics.play(.started)
                 resumed = named
                 return
             }
             guard current() else { return }
             self.activeSession = session
+            self.haptics.play(.started)
             if let started = UUID(uuidString: request.clientId) { self.startClientIds[session.id] = started }
             self.pendingActionIds[startKey] = nil
             for item in exercises {
@@ -1303,13 +1343,14 @@ public final class AppModel {
         guard let session = activeSession, !isWorking else { return }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             let entryKey = "entry:\(session.id):\(exercise.id)"
             let updated = try await self.backend.addEntry(
                 exerciseId: exercise.id, sessionId: session.id, userId: userId,
                 clientId: self.actionId(entryKey))
             guard current() else { return }
             self.activeSession = updated
+            self.haptics.play(.done)
             self.pendingActionIds[entryKey] = nil
         }
     }
@@ -1320,10 +1361,11 @@ public final class AppModel {
         guard let session = activeSession, !isWorking else { return }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             let updated = try await self.backend.removeEntry(entryId, sessionId: session.id, userId: userId)
             guard current() else { return }
             self.activeSession = updated
+            self.haptics.play(.removed)
         }
     }
 
@@ -1337,7 +1379,7 @@ public final class AppModel {
         do {
             set = try draft.loggedSet(units: units)
         } catch {
-            fieldErrors = Self.keyed(error.fields, entryId: entryId)
+            refuse(Self.keyed(error.fields, entryId: entryId))
             return false
         }
         let epoch = startWorking()
@@ -1346,7 +1388,7 @@ public final class AppModel {
         // The same set tapped again after a failure is the same write.
         let setKey = "set:\(session.id):\(entryId):\(set.reps):\(set.weight.map { "\($0)" } ?? "-"):\(set.rpe.map { "\($0)" } ?? "-")"
         let stamped = set.stamped(clientId: actionId(setKey), performedAt: tappedAt)
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             let updated = try await self.backend.logSet(stamped, entryId: entryId, sessionId: session.id, userId: userId)
             // Saved only for the session still on this device, so a set that
             // lands after sign-out starts no rest and no Live Activity.
@@ -1354,6 +1396,7 @@ public final class AppModel {
             self.activeSession = updated
             self.pendingActionIds[setKey] = nil
             saved = true
+            self.haptics.play(.done)
         }
         guard epoch == sessionEpoch else { return false }
         // A 400 from the server names the same fields; file them under this entry too.
@@ -1372,6 +1415,7 @@ public final class AppModel {
         restTimer = timer
         restExercise = exercise
         scheduleRestAlert()
+        waitForRestEnd()
         restActivities?.show(timer, exercise: exercise)
     }
 
@@ -1380,6 +1424,7 @@ public final class AppModel {
         guard restTimer != nil else { return }
         restTimer?.addExtra(now: now())
         scheduleRestAlert()
+        waitForRestEnd()
         if let timer = restTimer { restActivities?.show(timer, exercise: restExercise) }
     }
 
@@ -1387,6 +1432,8 @@ public final class AppModel {
     public func skipRest() {
         restAlertTask?.cancel()
         restAlertTask = nil
+        restEndTask?.cancel()
+        restEndTask = nil
         restTimer = nil
         restExercise = nil
         restAlerts?.cancel()
@@ -1396,7 +1443,23 @@ public final class AppModel {
     /// A new rest length for the next rest. The one running keeps its own.
     public func setRestLength(_ length: TimeInterval) {
         deviceSettings.restLength = length
+        guard deviceSettings.restLength != restLength else { return }
         restLength = deviceSettings.restLength
+        haptics.play(.step)
+    }
+
+    /// Plays the end of rest when it comes, also while the keyboard covers the
+    /// rest bar or another tab is open. An app that iOS had paused wakes too late:
+    /// the alert has said it, so nothing is felt.
+    private func waitForRestEnd() {
+        restEndTask?.cancel()
+        guard let timer = restTimer else { return }
+        restEndTask = Task { [weak self, pause, now] in
+            await pause(.seconds(timer.remaining(at: now())))
+            guard !Task.isCancelled, let self, self.restTimer == timer else { return }
+            let late = now().timeIntervalSince(timer.endsAt)
+            if (-0.5...2).contains(late) { self.haptics.play(.timeUp) }
+        }
     }
 
     /// Asks for permission the first time, then schedules the alert. A no
@@ -1413,28 +1476,30 @@ public final class AppModel {
 
     public func deleteSet(_ setId: Int64, entryId: Int64) async {
         guard let session = activeSession else { return }
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             let updated = try await self.backend.deleteSet(setId, entryId: entryId, sessionId: session.id, userId: userId)
             guard current() else { return }
             self.activeSession = updated
+            self.haptics.play(.removed)
         }
     }
 
     /// Saves the notes of the workout in progress. Returns true when the server
     /// has them, or when the text is what is already stored, in which case
-    /// nothing is sent.
-    public func saveNotes(_ text: String) async -> Bool {
+    /// nothing is sent. `asked` is true when a tap is waiting for the save: the
+    /// save made on leaving the field fails on screen only.
+    public func saveNotes(_ text: String, asked: Bool = false) async -> Bool {
         guard let session = activeSession else { return false }
         let notes: SessionNotes
         do {
             notes = try SessionNotes(text: text)
         } catch {
-            fieldErrors = error.fields
+            if asked { refuse(error.fields) } else { fieldErrors = error.fields }
             return false
         }
         guard notes.notes != session.notes else { return true }
         var saved = false
-        await load { userId, current in
+        await load(asked: asked) { userId, current in
             let updated = try await self.backend.updateNotes(notes, sessionId: session.id, userId: userId)
             guard current() else { return }
             // The user may have discarded the workout while the request was out.
@@ -1453,7 +1518,7 @@ public final class AppModel {
         let epoch = startWorking()
         defer { stopWorking(epoch) }
         var finished: WorkoutSession?
-        await load { userId in
+        await load(asked: true) { userId in
             finished = try await self.backend.finishSession(session.id, finish: finish, userId: userId)
         }
         // A finish that lands after sign-out must not end the next user's
@@ -1461,6 +1526,7 @@ public final class AppModel {
         guard let finished, epoch == sessionEpoch else { return }
         startClientIds[finished.id] = nil
         activeSession = nil
+        haptics.play(.milestone)
         // The next suggestion depends on the workout that was just finished.
         suggestions = [:]
         // The server's answer is the finished session, so it goes into a loaded
@@ -1476,10 +1542,11 @@ public final class AppModel {
         guard let session = activeSession, !isWorking else { return }
         let epoch = startWorking()
         defer { stopWorking(epoch) }
-        await load { userId, current in
+        await load(asked: true) { userId, current in
             try await self.backend.deleteSession(session.id, userId: userId)
             guard current() else { return }
             self.activeSession = nil
+            self.haptics.play(.removed)
         }
     }
 
@@ -1491,9 +1558,11 @@ public final class AppModel {
     /// if anything. True when the work ran to its end in the session it began in.
     /// `current` turns false once that session ends, by sign-out or by another
     /// sign in, so work checks it after each wait before it changes anything:
-    /// an answer for the old account never lands in the new one.
+    /// an answer for the old account never lands in the new one. `asked` marks
+    /// what the user tapped for, so its failure is felt. A read a screen makes by
+    /// itself fails on screen only.
     @discardableResult
-    private func load(_ work: (_ userId: Int64, _ current: @escaping @MainActor @Sendable () -> Bool) async throws -> Void) async -> Bool {
+    private func load(asked: Bool = false, _ work: (_ userId: Int64, _ current: @escaping @MainActor @Sendable () -> Bool) async throws -> Void) async -> Bool {
         guard case .signedIn(let userId) = phase else { return false }
         let session = sessionEpoch
         let current: @MainActor @Sendable () -> Bool = { self.sessionEpoch == session }
@@ -1507,18 +1576,29 @@ public final class AppModel {
             // like a lost connection. The connection is fine and nobody is
             // waiting for the answer, so nothing is shown.
             if case .transport = error, Task.isCancelled { return false }
+            // Asked first: showing the error can itself end the session.
+            let isOurs = current()
             show(error, duringSignIn: false, session: session)
+            if asked, isOurs { haptics.play(.failed) }
         } catch {
             // A failure for a session that has ended is nobody's to read.
-            if current() { errorMessage = "Something went wrong. Try again." }
+            guard current() else { return false }
+            errorMessage = "Something went wrong. Try again."
+            if asked { haptics.play(.failed) }
         }
         return false
     }
 
     /// `load` for work that checks the phase itself, or changes nothing after it waits.
     @discardableResult
-    private func load(_ work: (Int64) async throws -> Void) async -> Bool {
-        await load { userId, _ in try await work(userId) }
+    private func load(asked: Bool = false, _ work: (Int64) async throws -> Void) async -> Bool {
+        await load(asked: asked) { userId, _ in try await work(userId) }
+    }
+
+    /// Turns a form down before anything is sent, with a message per field.
+    private func refuse(_ fields: [String: String]) {
+        fieldErrors = fields
+        haptics.play(.failed)
     }
 
     public func clearErrors() {
@@ -1542,12 +1622,15 @@ public final class AppModel {
             await loadOnboardingStatus(userId: claims.userId)
         } catch let error as BackendError {
             show(error, duringSignIn: true, session: sessionEpoch)
+            haptics.play(.failed)
         } catch is KeychainError {
             // The server accepted the credentials but the token could not be stored,
             // so there is no session to continue with.
             errorMessage = "Signed in, but this device could not save the session."
+            haptics.play(.failed)
         } catch {
             errorMessage = "Something went wrong. Try again."
+            haptics.play(.failed)
         }
     }
 
@@ -1559,15 +1642,22 @@ public final class AppModel {
         do {
             try await write()
         } catch let error as BackendError {
+            // Asked first: showing the error can itself end the session.
+            let isOurs = session == sessionEpoch
             show(error, duringSignIn: false, session: session)
+            if isOurs { haptics.play(.failed) }
             return
         } catch {
-            if session == sessionEpoch { errorMessage = "Something went wrong. Try again." }
+            if session == sessionEpoch {
+                errorMessage = "Something went wrong. Try again."
+                haptics.play(.failed)
+            }
             return
         }
         // After a sign-out the status read would be for the old user and
         // would land in the next session.
         guard session == sessionEpoch else { return }
+        haptics.play(.done)
         await loadOnboardingStatus(userId: userId)
     }
 
