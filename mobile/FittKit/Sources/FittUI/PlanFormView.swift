@@ -70,7 +70,7 @@ struct PlanFormView: View {
                     .accessibilityIdentifier("split")
                     .quietValue()
 
-                    Stepper("Days a week: \(draft.daysPerWeek)", value: $draft.daysPerWeek, in: PlanDraft.daysPerWeek)
+                    Stepper("Days a week: \(draft.daysPerWeek)", value: $draft.daysPerWeek.stepped(model.haptics), in: PlanDraft.daysPerWeek)
                         .accessibilityIdentifier("daysPerWeek")
                 }
 
@@ -227,14 +227,15 @@ struct PlanFormView: View {
 
 /// One exercise in a day, with its sets and reps.
 private struct SlotRow: View {
+    @Environment(AppModel.self) private var model
     @Binding var slot: PlanDraft.Slot
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(slot.exercise.name)
-            Stepper("Sets: \(slot.sets)", value: $slot.sets, in: PlanDraft.sets)
+            Stepper("Sets: \(slot.sets)", value: $slot.sets.stepped(model.haptics), in: PlanDraft.sets)
                 .font(.subheadline)
-            Stepper("Reps: \(slot.reps)", value: $slot.reps, in: PlanDraft.reps)
+            Stepper("Reps: \(slot.reps)", value: $slot.reps.stepped(model.haptics), in: PlanDraft.reps)
                 .font(.subheadline)
         }
     }
@@ -246,6 +247,8 @@ struct ExercisePickerView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var creating = false
+    /// True when `choose` saves the exercise to the server at once.
+    var savesChoice = false
     let choose: (Exercise) -> Void
 
     var body: some View {
@@ -295,7 +298,7 @@ struct ExercisePickerView: View {
         }
         .sheet(isPresented: $creating) {
             // A new exercise is made to be used, so it is chosen straight away.
-            NewExerciseView { exercise in choose(exercise) }
+            NewExerciseView(quiet: savesChoice) { exercise in choose(exercise) }
         }
         .task {
             if model.exercises == nil {

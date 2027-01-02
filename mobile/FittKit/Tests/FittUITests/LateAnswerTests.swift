@@ -63,6 +63,7 @@ struct ModelState: Equatable {
     let errorMessage: String?
     let fieldErrors: [String: String]
     let isWorking: Bool
+    let felt: HapticEvents.Event?
 
     init(_ model: AppModel) {
         phase = model.phase
@@ -89,6 +90,7 @@ struct ModelState: Equatable {
         errorMessage = model.errorMessage
         fieldErrors = model.fieldErrors
         isWorking = model.isWorking
+        felt = model.haptics.latest
     }
 }
 
@@ -123,8 +125,8 @@ struct LateAnswerTests {
         return #"{"id":\#(id),"ownerUserId":\#(owner),"planId":5,"startedAt":"\#(startedAt)","finishedAt":\#(finishedAt),"notes":\#(notes),"exerciseEntries":[\#(entry)]}"#
     }
 
-    nonisolated private static let twoDayPlan = #"{"id":5,"ownerUserId":7,"name":"Full Body","daysPerWeek":2,"splitType":"FULL_BODY","active":true,"days":[{"id":21,"orderIndex":1,"dayLabel":"Day B","exercises":[{"id":211,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(squat)}]},{"id":20,"orderIndex":0,"dayLabel":"Day A","exercises":[{"id":201,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(bench)}]}]}"#
-    nonisolated private static let nextLiftWithDay = #"{"hasActivePlan":true,"planId":5,"planName":"Full Body","daysInRotation":2,"dayNumber":1,"weekInCycle":1,"deload":false,"alreadyTrainedToday":false,"day":{"id":20,"orderIndex":0,"dayLabel":"Day A","exercises":[{"id":201,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(bench)}]}}"#
+    nonisolated static let twoDayPlan = #"{"id":5,"ownerUserId":7,"name":"Full Body","daysPerWeek":2,"splitType":"FULL_BODY","active":true,"days":[{"id":21,"orderIndex":1,"dayLabel":"Day B","exercises":[{"id":211,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(squat)}]},{"id":20,"orderIndex":0,"dayLabel":"Day A","exercises":[{"id":201,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(bench)}]}]}"#
+    nonisolated static let nextLiftWithDay = #"{"hasActivePlan":true,"planId":5,"planName":"Full Body","daysInRotation":2,"dayNumber":1,"weekInCycle":1,"deload":false,"alreadyTrainedToday":false,"day":{"id":20,"orderIndex":0,"dayLabel":"Day A","exercises":[{"id":201,"orderIndex":0,"sets":3,"reps":5,"exercise":\#(bench)}]}}"#
     nonisolated private static let otherPlan = #"{"id":9,"ownerUserId":8,"name":"Theirs","daysPerWeek":3,"splitType":"FULL_BODY","active":true,"days":[]}"#
     nonisolated private static let otherNextLift = #"{"hasActivePlan":true,"planId":9,"planName":"Theirs","daysInRotation":0,"dayNumber":0,"weekInCycle":1,"deload":false,"alreadyTrainedToday":false,"day":null}"#
 
@@ -204,10 +206,10 @@ struct LateAnswerTests {
 
     /// Signs user 7 in with every list loaded, then makes `late`'s call. Its
     /// answer is held until `whileHeld` has run, which is where the session ends.
-    private func run(
+    func run(
         _ late: LateCall,
         gate: Gate = Gate(),
-        whileHeld: @escaping @MainActor @Sendable (AppModel, StubServer) async -> Void
+        whileHeld: @escaping @MainActor @Sendable (AppModel, StubServer) async -> Void = { _, _ in }
     ) async -> (model: AppModel, server: StubServer) {
         let server = StubServer()
         let now = Self.now
@@ -219,6 +221,7 @@ struct LateAnswerTests {
         server.respond { request in
             let call = "\(request.method) \(request.path)"
             if request.path.hasSuffix("/auth/logout") { return StubResponse(status: 204) }
+            if request.path.hasSuffix("/auth/refresh") { return StubResponse(status: 401) }
             if request.path.hasSuffix("/auth/login") { return .json(200, #"{"token":"\#(other)","refreshToken":"refresh-8"}"#) }
             if call == Self.nextUserWrite {
                 var answer = StubResponse(status: 204)
@@ -429,6 +432,18 @@ struct LateAnswerTests {
         #expect(ModelState(model) == before)
         // The old call sends nothing more, for either user.
         #expect(server.requests.dropFirst(notes.requests).map { "\($0.method) \($0.path)" } == [])
+    }
+
+    @Test("a late failure, or a late save of the workout, is not felt by the next user", arguments: unguarded + guarded + working)
+    func lateAnswerIsNotFelt(_ late: LateCall) async {
+        var failing = late
+        failing.status = 500
+        failing.body = ""
+        for call in [late, failing] {
+            let (model, _) = await run(call) { model, _ in await Self.switchUser(model) }
+            #expect(model.phase == .signedIn(userId: 8))
+            #expect(model.haptics.latest == nil, "status \(call.status)")
+        }
     }
 
     @Test("an answer for the old account does not replace what the next user loaded", arguments: guarded)
