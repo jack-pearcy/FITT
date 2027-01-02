@@ -2285,6 +2285,98 @@ struct AppModelTests {
         #expect(finish["finishedAt"] as? String == "2027-01-15T08:00:00Z")
     }
 
+    /// A model whose workout with one set of 100 kg for 8 was just finished. With
+    /// `before`, an earlier workout had one set of that weight for 8.
+    private func finishedModel(_ server: StubServer = StubServer(), before: String? = nil) async -> AppModel {
+        let entry = { (weight: String) in
+            entryJSON(
+                id: 30, order: 0, exercise: bench,
+                sets: #"{"id":101,"setNumber":1,"reps":8,"weight":\#(weight),"rpe":null,"completed":true}"#)
+        }
+        let model = await signedInModel(server, biometrics: true, goals: true)
+        let earlier = before.map {
+            sessionJSON(finished: true, entries: entry($0)).replacingOccurrences(of: #"{"id":12,"#, with: #"{"id":11,"#)
+        }
+        let list = "[\([earlier, sessionJSON(entries: entry("100.00"))].compactMap { $0 }.joined(separator: ","))]"
+        server.respond { _ in .json(200, list) }
+        await model.loadSessions()
+        let finished = sessionJSON(finished: true, entries: entry("100.00"))
+        let next = nextLiftWithDay
+        server.respond { request in request.path.hasSuffix("/finish") ? .json(200, finished) : .json(200, next) }
+        await model.finishWorkout()
+        return model
+    }
+
+    @Test("a record leaves the milestone to the summary, where the plate lands")
+    func recordIsFeltLater() async {
+        let record = await finishedModel(before: "80.00")
+        #expect(record.summary?.records.count == 1)
+        let early = record.haptics.latest
+        #expect(early?.haptic != .milestone)
+
+        record.recordLanded()
+        let landed = record.haptics.latest
+        #expect(landed?.haptic == .milestone)
+        // Coming back to the tab shows the plate again and is not felt again.
+        record.recordLanded()
+        #expect(record.haptics.latest == landed)
+
+        let plain = await finishedModel(before: "120.00")
+        #expect(plain.summary?.records.isEmpty == true)
+        let felt = plain.haptics.latest
+        #expect(felt?.haptic == .milestone)
+        plain.recordLanded()
+        #expect(plain.haptics.latest == felt)
+    }
+
+    @Test("a finished workout leaves its summary until it is closed")
+    func summaryStaysUntilClosed() async {
+        let model = await finishedModel()
+        #expect(model.activeSession == nil)
+        #expect(model.summary?.totalWeight == 800)
+
+        model.closeSummary()
+        #expect(model.summary == nil)
+    }
+
+    @Test("a workout started on another device ends the summary of the last one")
+    func newWorkoutEndsSummary() async {
+        let server = StubServer()
+        let model = await finishedModel(server)
+        let open = sessionJSON().replacingOccurrences(of: #"{"id":12,"#, with: #"{"id":13,"#)
+        server.respond { _ in .json(200, "[\(open)]") }
+
+        await model.loadSessions()
+
+        #expect(model.activeSession?.id == 13)
+        #expect(model.summary == nil)
+    }
+
+    @Test("deleting or correcting the workout closes its summary")
+    func changedWorkoutClosesSummary() async {
+        let server = StubServer()
+        let next = nextLiftWithDay
+        let deleted = await finishedModel(server)
+        server.respond { request in request.method == "DELETE" ? StubResponse(status: 204) : .json(200, next) }
+        #expect(await deleted.deleteFromHistory(12))
+        #expect(deleted.summary == nil)
+
+        let corrected = await finishedModel(server)
+        let answer = sessionJSON(finished: true)
+        server.respond { request in request.method == "PUT" ? .json(200, answer) : .json(200, next) }
+        #expect(await corrected.editSet(SetDraft(weight: "90", reps: "8"), setId: 101, entryId: 30, sessionId: 12))
+        #expect(corrected.summary == nil)
+    }
+
+    @Test("signing out takes the summary along")
+    func signOutDropsSummary() async {
+        let model = await finishedModel()
+        #expect(model.summary != nil)
+
+        await model.signOut()
+        #expect(model.summary == nil)
+    }
+
     @Test("a second tap on Log while the first is being saved sends nothing")
     func logSetIgnoresSecondTap() async {
         let server = StubServer()

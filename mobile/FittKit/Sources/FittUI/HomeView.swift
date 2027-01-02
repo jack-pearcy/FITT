@@ -216,6 +216,9 @@ struct TodayView: View {
                 if model.activeSession != nil {
                     WorkoutView()
                         .entrance(.opacity.combined(with: .offset(y: 24)))
+                } else if let summary = model.summary {
+                    SummaryView(summary: summary, units: model.units, landed: model.recordLanded, done: model.closeSummary)
+                        .entrance(.opacity)
                 } else if let next = model.nextLift, checkedForSession {
                     content(next)
                         .entrance(.opacity)
@@ -229,11 +232,15 @@ struct TodayView: View {
             // The workout rises into place when it starts, and Today fades back
             // when it ends.
             .motion(value: model.activeSession?.id)
+            .motion(value: model.summary?.id)
+            // A finished workout moves the rotation on, so an earlier pick is spent.
+            // Here and not on the list, which is not there while the summary is.
+            .onChange(of: model.nextLift) { pickedDay = nil }
             .motion(value: checkedForSession && model.nextLift != nil)
             // The day picker arrives last and opens its space.
             .motion(value: model.activePlanDays.count)
             .movesMessages()
-            .navigationTitle(model.activeSession == nil ? "Today" : "Workout")
+            .navigationTitle(model.activeSession != nil ? "Workout" : model.summary != nil ? "Workout Done" : "Today")
             .navigationDestination(for: TodayRoute.self) { route in
                 switch route {
                 case .coach: CoachView()
@@ -385,8 +392,6 @@ struct TodayView: View {
             .motion(value: next)
             .motion(value: pickedDay)
             .motion(value: model.food.todaysDay)
-            // A finished workout moves the rotation on, so an earlier pick is spent.
-            .onChange(of: next) { pickedDay = nil }
             .refreshable {
                 await load()
                 await model.food.loadToday()

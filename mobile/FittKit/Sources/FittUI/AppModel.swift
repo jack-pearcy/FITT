@@ -55,6 +55,8 @@ public final class AppModel {
         didSet {
             if activeSession == nil, restTimer != nil { skipRest() }
             if activeSession == nil { pickedTrainingDay = nil }
+            // A new workout, started here or on another device, ends the last summary.
+            if activeSession != nil { summary = nil }
         }
     }
     /// The plan day the open workout trains when the user picked one on Today.
@@ -67,6 +69,10 @@ public final class AppModel {
     public private(set) var restLength: TimeInterval
     /// Finished workouts, newest first. Nil until loaded.
     public private(set) var history: [WorkoutSession]?
+    /// What the workout that was just finished adds up to, until the user closes it.
+    public private(set) var summary: WorkoutSummary?
+    /// The workout whose record was felt, so leaving the tab and coming back does not repeat it.
+    @ObservationIgnored private var feltRecord: Int64?
     /// True while the workout screen's read of the history is out, so a second
     /// visit does not send another.
     @ObservationIgnored private var isLoadingHistory = false
@@ -386,6 +392,7 @@ public final class AppModel {
         exercises = nil
         activeSession = nil
         history = nil
+        summary = nil
         progressionModel = nil
         suggestions = [:]
         weightEntries = nil
@@ -1053,6 +1060,7 @@ public final class AppModel {
         guard deleted, epoch == sessionEpoch else { return false }
         haptics.play(.removed)
         history?.removeAll { $0.id == sessionId }
+        if summary?.id == sessionId { summary = nil }
         // Suggestions are worked out from the finished sessions.
         suggestions = [:]
         await loadNextLift()
@@ -1123,6 +1131,8 @@ public final class AppModel {
     /// progress, or the history, which stays ordered by start.
     private func store(_ session: WorkoutSession) {
         if activeSession?.id == session.id { activeSession = session }
+        // A corrected workout no longer adds up to its summary.
+        if summary?.id == session.id { summary = nil }
         guard var list = history, session.isFinished else { return }
         list.removeAll { $0.id == session.id }
         list.append(session)
@@ -1534,8 +1544,11 @@ public final class AppModel {
         // workout or join their history.
         guard let finished, epoch == sessionEpoch else { return }
         startClientIds[finished.id] = nil
+        summary = WorkoutSummary(finished, history: history)
         activeSession = nil
-        haptics.play(.milestone)
+        // With a record, the summary plays it when the plate lands. Records compare
+        // with the history loaded on this phone.
+        if summary?.records.isEmpty ?? true { haptics.play(.milestone) }
         // The next suggestion depends on the workout that was just finished.
         suggestions = [:]
         // The server's answer is the finished session, so it goes into a loaded
@@ -1544,6 +1557,18 @@ public final class AppModel {
             self.history = SessionHistory.finished(history.filter { $0.id != finished.id } + [finished])
         }
         await loadNextLift()
+    }
+
+    /// The plate with the record has landed. Felt once for each workout.
+    public func recordLanded() {
+        guard let summary, !summary.records.isEmpty, feltRecord != summary.id else { return }
+        feltRecord = summary.id
+        haptics.play(.milestone)
+    }
+
+    /// Leaves the summary of the finished workout for Today.
+    public func closeSummary() {
+        summary = nil
     }
 
     /// Deletes the workout in progress and everything logged in it.

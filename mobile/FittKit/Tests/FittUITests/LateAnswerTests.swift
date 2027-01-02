@@ -47,6 +47,7 @@ struct ModelState: Equatable {
     let activeSession: WorkoutSession?
     let pickedTrainingDay: WorkoutPlanDay?
     let history: [WorkoutSession]?
+    let summary: WorkoutSummary?
     let progressionModel: ProgressionModel?
     let suggestions: [Int64: ProgressionSuggestion]
     let plans: [WorkoutPlan]?
@@ -74,6 +75,7 @@ struct ModelState: Equatable {
         activeSession = model.activeSession
         pickedTrainingDay = model.pickedTrainingDay
         history = model.history
+        summary = model.summary
         progressionModel = model.progressionModel
         suggestions = model.suggestions
         plans = model.plans
