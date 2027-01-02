@@ -96,7 +96,7 @@ struct FoodModelTests {
 
         // Opened from the card on Today: the screen moves and nothing is felt.
         model.step(forward: true)
-        model.showToday(felt: false)
+        model.openToday()
         #expect(model.date == newYear)
         #expect(haptics.latest?.number == 3)
     }

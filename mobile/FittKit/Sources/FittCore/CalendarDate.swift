@@ -66,9 +66,14 @@ public struct CalendarDate: Codable, Comparable, Hashable, Sendable {
         if self == today { return "Today" }
         if self == today.adding(days: -1) { return "Yesterday" }
         if self == today.adding(days: 1) { return "Tomorrow" }
+        let style = Date.FormatStyle().weekday(.abbreviated).month(.abbreviated).day()
+        return text(year == today.year ? style : style.year())
+    }
+
+    /// In the user's language, whatever calendar their phone uses.
+    func text(_ style: Date.FormatStyle) -> String {
         guard let date = date() else { return iso }
-        var style = Date.FormatStyle().weekday(.abbreviated).month(.abbreviated).day()
-        if year != today.year { style = style.year() }
+        var style = style
         style.calendar = CalendarDate.gregorian
         style.timeZone = CalendarDate.gregorian.timeZone
         return date.formatted(style)

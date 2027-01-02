@@ -4,17 +4,18 @@ import SwiftUI
 /// Where the Food tab can lead. Pushed by value, so the screen stays up when the
 /// day redraws under it.
 private enum FoodRoute: Hashable {
-    case goals
+    case goals, week
 }
 
 /// One day of the food diary: what is left, and what was eaten at each meal.
 struct FoodView: View {
     @Environment(AppModel.self) private var model
     @State private var adding: AddFoodTarget?
+    @State private var path: [FoodRoute] = []
     private var food: FoodModel { model.food }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ZStack {
                 // One view for each day, so a new day slides in over the old one.
                 ZStack {
@@ -91,10 +92,16 @@ struct FoodView: View {
             .navigationDestination(for: FoodRoute.self) { route in
                 switch route {
                 case .goals: GoalsFromFoodView()
+                case .week:
+                    FoodWeekView(food: food) {
+                        food.show($0, felt: false)
+                        path = []
+                    }
                 }
             }
             // Here and not on the day, which can be drawn again while it is open.
             .sheet(item: $adding) { AddFoodView(food: food, target: $0) }
+            .onChange(of: food.openings) { path = [] }
             .onChange(of: adding) { _, target in food.isAdding = target != nil }
             .task(id: food.date) { await food.load() }
             .onDisappear { food.sendDelete() }
@@ -161,6 +168,11 @@ private struct FoodDayView: View {
                         .foregroundStyle(Theme.negative)
                         .accessibilityIdentifier("error")
                 }
+            }
+
+            Section {
+                NavigationLink("See Week", value: FoodRoute.week)
+                    .accessibilityIdentifier("foodWeekLink")
             }
 
             if day.goal.kcal == nil {
