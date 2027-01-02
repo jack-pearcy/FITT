@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import com.fitt.coach.service.exception.CoachConsentRequiredException;
 import com.fitt.coach.service.exception.CoachConsentVersionException;
@@ -87,7 +88,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
             "fk_plan_day_exercises_exercise",
             "fk_exercise_entries_session",
             "fk_exercise_entries_exercise",
-            "fk_set_entries_exercise_entry");
+            "fk_set_entries_exercise_entry",
+            "uk_food_items_key",
+            "uk_food_items_gtin",
+            "uk_food_item_measures_order",
+            "fk_food_item_measures_item");
     private static final int MAX_CAUSE_DEPTH = 16;
 
     @ExceptionHandler(WorkoutSessionNotFoundException.class)
@@ -251,6 +256,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         log.warn("Data integrity violation on constraint {}", constraintNameOf(ex));
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                 HttpStatus.CONFLICT, "The request conflicts with existing data, please retry");
+        problem.setTitle("Conflict");
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
+    }
+
+    // 409 for two changes to one row at the same moment, such as a delete sent twice.
+    // The one that came second finds the row gone, and a retry gets the usual 404.
+    @ExceptionHandler(OptimisticLockingFailureException.class)
+    public ResponseEntity<ProblemDetail> handleLostRace(OptimisticLockingFailureException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONFLICT, "Something else changed this at the same moment, please retry");
         problem.setTitle("Conflict");
         return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
     }
