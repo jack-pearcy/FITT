@@ -15,7 +15,11 @@ struct AddFoodTarget: Identifiable, Hashable {
 /// Adds food to one meal: one tap for what is usual there, or by search. It stays
 /// open after a tap, so that a whole meal goes in at once.
 struct AddFoodView: View {
-    private enum Route: Hashable { case quickAdd }
+    private enum Route: Hashable {
+        case quickAdd
+        /// With the words that were searched, for its name.
+        case createFood(String)
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var picker: FoodPicker
@@ -74,6 +78,7 @@ struct AddFoodView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .quickAdd: QuickAddView(form: quickAddForm()) { dismiss() }
+                case .createFood(let name): OwnFoodView(food: food, named: name, done: show)
                 }
             }
             .task(id: text) { await picker.search(text) }
@@ -102,6 +107,15 @@ struct AddFoodView: View {
         return MealForm(food: food, draft: draft, meal: target.meal, date: target.date)
     }
 
+    /// Searches for a food that was just created, so it is there to be added.
+    private func show(_ own: OwnFood) {
+        AccessibilityNotification.Announcement("\(own.name) saved").post()
+        path = []
+        text = own.name
+        // The text can be the same as before, and then it starts no search.
+        Task { await picker.search(own.name) }
+    }
+
     // MARK: Before anything is typed
 
     @ViewBuilder
@@ -120,8 +134,12 @@ struct AddFoodView: View {
             } footer: {
                 Text(["Quick add", typed.name, typed.kcal.isEmpty ? "" : "\(typed.kcal) kcal"].filter { !$0.isEmpty }.joined(separator: ", "))
             }
+            Section { createFoodLink(named: "") }
         } else {
-            Section { quickAddLink }
+            Section {
+                quickAddLink
+                createFoodLink(named: "")
+            }
         }
         if let suggestions = picker.suggestions {
             let lists = [
@@ -158,6 +176,13 @@ struct AddFoodView: View {
         .accessibilityIdentifier("quickAdd")
     }
 
+    private func createFoodLink(named name: String) -> some View {
+        NavigationLink(value: Route.createFood(name)) {
+            ActionLabel(title: "Create a Food", icon: "square.and.pencil")
+        }
+        .accessibilityIdentifier("createFood")
+    }
+
     /// A food without an amount has no number to add with one tap, so it is left out.
     private func ready(_ foods: [FoodSuggestion]) -> [(item: FoodSuggestion, amount: FoodQuantity)] {
         foods.compactMap { item in item.amount.map { (item, $0) } }
@@ -188,6 +213,7 @@ struct AddFoodView: View {
                 Text("Nothing found for \(words).")
                     .foregroundStyle(Theme.textSecondary)
                     .accessibilityIdentifier("nothingFound")
+                createFoodLink(named: words)
                 quickAddLink
             }
         }
@@ -200,6 +226,9 @@ struct AddFoodView: View {
                     }
                 }
             }
+        }
+        if !foods.isEmpty {
+            Section { createFoodLink(named: words) } footer: { Text("Not here? Type it in from the label.") }
         }
         if foods.contains(where: \.needsOpenFoodFactsCredit) { OpenFoodFactsCredit() }
     }
@@ -323,7 +352,7 @@ private struct QuickAddView: View {
                     .onSubmit { focus = nil }
                     .accessibilityLabel("Name")
                     .accessibilityIdentifier("quickAddName")
-                message(for: "name")
+                FoodFieldError(problem: form.problem, field: "name")
             }
             .disabled(form.isSending)
             Section {
@@ -369,16 +398,6 @@ private struct QuickAddView: View {
                 .accessibilityLabel(nutrient == .kcal ? "Calories" : "\(nutrient.name) in grams")
                 .accessibilityIdentifier("quickAdd.\(nutrient.rawValue)")
         }
-        message(for: "nutrients.\(nutrient.rawValue)")
-    }
-
-    @ViewBuilder
-    private func message(for field: String) -> some View {
-        if let message = form.problem?.fields[field] {
-            Text(message)
-                .font(.footnote)
-                .foregroundStyle(Theme.negative)
-                .accessibilityIdentifier("error.\(field)")
-        }
+        FoodFieldError(problem: form.problem, field: "nutrients.\(nutrient.rawValue)")
     }
 }
