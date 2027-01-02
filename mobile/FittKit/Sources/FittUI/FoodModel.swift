@@ -152,7 +152,9 @@ public final class FoodModel {
             if error == .transport, Task.isCancelled { return }
             if error == .unauthorized { return sessionRefused() }
             // Only the day on screen has a place to say it.
-            if asked == date { problem = FoodProblem(error) }
+            guard asked == date else { return }
+            // Every day has a diary, so a 404 means that this server has none yet.
+            problem = error?.status == 404 ? FoodProblem(message: "Food is not ready yet. Try again later.") : FoodProblem(error)
         }
     }
 

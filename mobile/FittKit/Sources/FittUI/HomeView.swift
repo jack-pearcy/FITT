@@ -1,21 +1,89 @@
+import Combine
 import FittCore
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The screens for a user who has finished onboarding.
 struct HomeView: View {
+    private enum Tab { case today, plans, food, weight, account }
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var tab = Tab.today
+
     var body: some View {
-        TabView {
-            TodayView()
+        TabView(selection: $tab) {
+            TodayView(openFood: openFood)
+                .tag(Tab.today)
                 .tabItem { Label("Today", systemImage: "figure.strengthtraining.traditional") }
             PlansView()
+                .tag(Tab.plans)
                 .tabItem { Label("Plans", systemImage: "list.bullet.clipboard") }
+            FoodView()
+                .tag(Tab.food)
+                .tabItem { Label("Food", systemImage: "fork.knife") }
             WeightView()
+                .tag(Tab.weight)
                 .tabItem { Label("Weight", systemImage: "scalemass") }
             AccountView()
+                .tag(Tab.account)
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
         }
+        // Here and not on the Food tab, because Today shows the day's food too.
+        // The app can have been left open over midnight, or on the way to this screen.
+        .onAppear { model.food.refreshToday() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            model.food.refreshToday()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: model.food.refreshToday()
+            case .background: finishDelete()
+            default: break
+            }
+        }
+    }
+
+    /// Sends a delete that still waits for Undo, and asks iOS for the time it takes.
+    private func finishDelete() {
+        model.food.sendDelete()
+        #if os(iOS)
+        guard let sending = model.food.sending else { return }
+        let time = BackgroundTime()
+        time.begin()
+        Task {
+            await sending.value
+            time.end()
+        }
+        #endif
+    }
+
+    private func openFood() {
+        model.food.showToday(felt: false)
+        tab = .food
     }
 }
+
+#if os(iOS)
+/// A little more time to run once the user has left the app.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    func begin() {
+        // iOS closes an app that keeps its task past this point.
+        id = UIApplication.shared.beginBackgroundTask(withName: "Delete food") { [weak self] in self?.end() }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+#endif
 
 /// One prescribed exercise: its name, muscle group, and sets by reps.
 private struct ExerciseRow: View {
@@ -135,6 +203,7 @@ private enum TodayRoute: Hashable {
 /// The workout in progress when there is one, otherwise what to train next.
 struct TodayView: View {
     @Environment(AppModel.self) private var model
+    let openFood: () -> Void
     /// False until the first check for an unfinished session has come back, so
     /// the Start button is not offered over a workout that is already running.
     @State private var checkedForSession = false
@@ -172,6 +241,9 @@ struct TodayView: View {
             }
         }
         .task { await load() }
+        // Apart from the workout's own reads, which do not wait for it, and read
+        // again on the new day after midnight.
+        .task(id: model.food.today) { await model.food.loadToday() }
     }
 
     private func load() async {
@@ -232,6 +304,15 @@ struct TodayView: View {
                         Text("You have already trained today. This is the next session.")
                             .accessibilityIdentifier("trainedToday")
                     }
+                }
+
+                // It opens its space once it has loaded. Without it, nothing is missed here.
+                if let food = model.food.todaysDay {
+                    Section {
+                        FoodTodayCard(day: food, open: openFood)
+                            .bareRow()
+                    }
+                    .closeToNext()
                 }
 
                 Section {
@@ -303,9 +384,13 @@ struct TodayView: View {
             // The next day slides its numbers over when a workout is finished.
             .motion(value: next)
             .motion(value: pickedDay)
+            .motion(value: model.food.todaysDay)
             // A finished workout moves the rotation on, so an earlier pick is spent.
             .onChange(of: next) { pickedDay = nil }
-            .refreshable { await load() }
+            .refreshable {
+                await load()
+                await model.food.loadToday()
+            }
         } else {
             ContentUnavailableView {
                 Label("Nothing to train", systemImage: "calendar.badge.exclamationmark")
@@ -461,7 +546,7 @@ struct PlansView: View {
 
     private var lastWorkout: String {
         guard let history = model.history else { return "Your finished workouts" }
-        return SessionHistory.lastText(history, plans: model.plans, today: CalendarDate(Date())) ?? "No workouts yet"
+        return SessionHistory.lastText(history, plans: model.plans, today: model.food.today) ?? "No workouts yet"
     }
 
     private static var libraryPlacement: ToolbarItemPlacement {
@@ -913,7 +998,7 @@ struct DeleteAccountView: View {
 }
 
 /// Changing goals after onboarding. The form is the one onboarding uses, filled in from the saved goals.
-private struct EditGoalsView: View {
+struct EditGoalsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var draft: GoalsDraft
