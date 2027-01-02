@@ -8,6 +8,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -163,6 +165,13 @@ class ApiExceptionHandlerTest {
         handler.handleDataIntegrity(duplicate(DRIVER_MESSAGE, "PUBLIC.UK_USERS_EMAIL"));
 
         assertThat(output.getAll()).contains("Data integrity violation on constraint uk_users_email");
+    }
+
+    // Two deletes of one row at the same moment: an answer to act on, not a 500.
+    @Test
+    void aLostRace_is409() {
+        assertThat(handler.handleLostRace(new OptimisticLockingFailureException("row was gone")).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
     }
 
     // Two exceptions that are each the cause of the other. Without the depth bound

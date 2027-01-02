@@ -31,6 +31,8 @@ struct SignInView: View {
         mode == .signIn || password == confirmation
     }
 
+    private var showsMismatch: Bool { !confirmation.isEmpty && !passwordsMatch }
+
     private var canSubmit: Bool {
         !email.isEmpty && !password.isEmpty && passwordsMatch && !model.isWorking
     }
@@ -63,7 +65,7 @@ struct SignInView: View {
                             .submitLabel(.go)
                             .onSubmit(submit)
                             .accessibilityIdentifier("confirmation")
-                        if !confirmation.isEmpty && !passwordsMatch {
+                        if showsMismatch {
                             Text("Passwords do not match")
                                 .font(.footnote)
                                 .foregroundStyle(Theme.negative)
@@ -118,6 +120,10 @@ struct SignInView: View {
                     .secondaryAction()
                 }
             }
+            // The second password row opens its space, and so does its message.
+            .motion(value: mode)
+            .motion(value: showsMismatch)
+            .motion(value: model.notice)
             .canvas()
             .navigationTitle("FITT")
             // A message about the last attempt is stale once the user edits a field.

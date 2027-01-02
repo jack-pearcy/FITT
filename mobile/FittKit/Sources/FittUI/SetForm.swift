@@ -15,9 +15,12 @@ struct SetForm: View {
     let entry: ExerciseEntry
     let units: UnitsPreference
     let isWorking: Bool
+    /// True for a moment after a set was saved: the button then shows a check.
+    var justLogged = false
     let focus: FocusState<WorkoutField?>.Binding
     let onLog: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let plate = PlateStep(units: units)
@@ -68,6 +71,14 @@ struct SetForm: View {
                         .minimumScaleFactor(stacked ? 0.7 : 1)
                         .multilineTextAlignment(stacked ? .center : .leading)
                         .frame(maxWidth: stacked ? .infinity : nil, minHeight: 32)
+                        // Over the text and not in its place, so the button keeps its width.
+                        .opacity(justLogged ? 0 : 1)
+                        .overlay {
+                            Image(systemName: "checkmark")
+                                .opacity(justLogged ? 1 : 0)
+                                .scaleEffect(justLogged || reduceMotion ? 1 : 0.6)
+                        }
+                        .motion(Theme.quick, value: justLogged)
                 }
                 // A style of its own also keeps the tap on the button. With the default
                 // style, a button in a list row makes the whole row one tap target.
@@ -186,11 +197,9 @@ private struct StepperField: View {
     }
 }
 
-/// A round 44 point target on the nested surface, for a plus or a minus. It
+/// A round 44 point key, for a plus or a minus. It
 /// grows with the text up to 72 points, about a quarter of the row, and no more.
-private struct StepButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+struct StepButtonStyle: ButtonStyle {
     @ScaledMetric private var size: CGFloat = 44
 
     func makeBody(configuration: Configuration) -> some View {
@@ -200,11 +209,8 @@ private struct StepButtonStyle: ButtonStyle {
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .foregroundStyle(Theme.textPrimary)
             .frame(width: side, height: side)
-            .background(Theme.well, in: Circle())
             .contentShape(Circle())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
-            .animation(Theme.animation(Theme.quick, reduceMotion: reduceMotion), value: configuration.isPressed)
+            .modifier(KeySurface(shape: Circle(), tone: .dark, isPressed: configuration.isPressed))
     }
 }
 

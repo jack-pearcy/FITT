@@ -10,6 +10,7 @@ struct RestBar: View {
     let skip: () -> Void
     @ScaledMetric(relativeTo: .title2) private var ringSize: CGFloat = 40
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         TimelineView(.periodic(from: timer.startedAt, by: 1)) { context in
@@ -23,7 +24,9 @@ struct RestBar: View {
                 : AnyLayout(HStackLayout(spacing: Theme.Space.m))
             layout {
                 HStack(spacing: Theme.Space.m) {
-                    RestRing(fraction: timer.fractionLeft(at: context.date), over: over)
+                    // Where the ring is at the next tick, so it turns without stops.
+                    // Under Reduce Motion it steps, so it shows the time as it is.
+                    RestRing(fraction: timer.fractionLeft(at: context.date.addingTimeInterval(reduceMotion ? 0 : 1)), over: over)
                         .frame(width: ringSize, height: ringSize)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(over ? "Rest over" : "Rest").sectionLabel()
@@ -53,11 +56,11 @@ struct RestBar: View {
                 .lineLimit(1)
                 .fixedSize()
             }
-            // Full width in both layouts, so the bar covers the list behind it.
+            // Full width in both layouts, so the buttons keep their place.
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.m)
-            .glassBar()
+            .floatingBar()
             // The digits roll from one second to the next.
             .motion(Theme.quick, value: Int(left.rounded(.up)))
         }
@@ -76,6 +79,8 @@ private struct RestRing: View {
             Circle()
                 .trim(from: 0, to: over ? 1 : fraction)
                 .stroke(Theme.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .motion(.linear(duration: 1), value: fraction)
+                .motion(value: over)
                 .rotationEffect(.degrees(-90))
         }
         .accessibilityHidden(true)

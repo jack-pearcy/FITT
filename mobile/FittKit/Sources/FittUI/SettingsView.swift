@@ -98,7 +98,7 @@ struct SettingsContent: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if let coach, Self.showsCoachBeside(state, coachIsShown: coach.isShown) {
                 ThemedList {
                     // Borderless, or a tap anywhere in the row would press its button.
@@ -109,6 +109,7 @@ struct SettingsContent: View {
                 states
             }
         }
+        .motion(value: state.kind)
         .canvas()
     }
 
@@ -152,8 +153,10 @@ struct SettingsContent: View {
                 Section {
                     Stepper(value: Binding(get: { restLength }, set: { setRestLength($0) }),
                             in: RestTimer.lengths, step: RestTimer.lengthStep) {
-                        LabeledContent("Rest between sets", value: RestTimer.clock(restLength))
-                            .monospacedDigit()
+                        LabeledContent("Rest between sets") {
+                            Text(RestTimer.clock(restLength)).ticking()
+                        }
+                        .motion(Theme.quick, value: restLength)
                     }
                     .accessibilityValue(RestTimer.spoken(restLength))
                     .accessibilityIdentifier("restLength")
