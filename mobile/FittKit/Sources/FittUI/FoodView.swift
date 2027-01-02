@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Where the Food tab can lead. Pushed by value, so the screen stays up when the
 /// day redraws under it.
-private enum FoodRoute: Hashable {
-    case goals, week
+enum FoodRoute: Hashable {
+    case goals, week, targets
 }
 
 /// One day of the food diary: what is left, and what was eaten at each meal.
@@ -92,6 +92,7 @@ struct FoodView: View {
             .navigationDestination(for: FoodRoute.self) { route in
                 switch route {
                 case .goals: GoalsFromFoodView()
+                case .targets: FoodTargetsView(food: food)
                 case .week:
                     FoodWeekView(food: food) {
                         food.show($0, felt: false)

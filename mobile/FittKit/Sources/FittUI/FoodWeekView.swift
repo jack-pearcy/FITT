@@ -86,6 +86,10 @@ struct FoodWeekView: View {
                         .accessibilityIdentifier("error")
                 }
             }
+            Section {
+                NavigationLink("Daily Targets", value: FoodRoute.targets)
+                    .accessibilityIdentifier("foodTargets")
+            }
             LabeledSection("Days") {
                 // Newest first, like every other list of days.
                 ForEach(week.days.reversed()) { day in

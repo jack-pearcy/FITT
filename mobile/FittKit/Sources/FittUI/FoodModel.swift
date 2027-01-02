@@ -192,6 +192,14 @@ public final class FoodModel {
     /// For the card on the Today tab.
     public func loadToday() async { await load(today) }
 
+    /// New targets change what is left on every day, so the ones on screen are read
+    /// again. Any other day is read when it is opened.
+    func goalsChanged() async {
+        changes += 1
+        await load()
+        if date != today { await loadToday() }
+    }
+
     /// Reads a day that may have changed without an answer. Nobody asked for it, so
     /// a failure says nothing.
     func check(_ date: CalendarDate) async {
