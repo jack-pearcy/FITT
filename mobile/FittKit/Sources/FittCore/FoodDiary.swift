@@ -242,6 +242,9 @@ public struct FoodSuggestion: Decodable, Equatable, Identifiable, Sendable {
 
     public var id: String { ref }
 
+    /// The licence of Open Food Facts asks for its name beside the food.
+    public var needsOpenFoodFactsCredit: Bool { ref.hasPrefix("off:") }
+
     /// What one tap on the plus adds. Nil means the user picks an amount first.
     public var amount: FoodQuantity? {
         guard let quantity, let unit else { return nil }

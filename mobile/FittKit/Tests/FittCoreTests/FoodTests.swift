@@ -116,4 +116,29 @@ struct FoodTests {
         // A draft kept on the phone has to keep the same client id.
         #expect(try JSONDecoder().decode(NewOwnFood.self, from: encoder.encode(food)) == food)
     }
+
+    @Test("search results are shown as the user's own, plain foods and brands")
+    func groups() {
+        func row(_ source: String?, brand: String? = nil) -> FoodSummary {
+            FoodSummary(
+                ref: "r", name: "Oats", brand: brand, source: source, defaultAmount: FoodQuantity(quantity: 3, unit: .oz), kcalForDefault: 110)
+        }
+
+        #expect(row("MINE", brand: "Mine").group == .own)
+        #expect(row("RECIPE").group == .own)
+        #expect(row("USDA").group == .plain)
+        #expect(row("OPEN_FOOD_FACTS", brand: "Oat House").group == .brands)
+        #expect(row("USDA", brand: "Oat House").detailText == "Oat House, 3 oz, 110 kcal")
+        #expect(row("OPEN_FOOD_FACTS").needsOpenFoodFactsCredit)
+        #expect(!row("USDA").needsOpenFoodFactsCredit)
+    }
+
+    @Test("a suggestion that was never logged has no amount to show")
+    func suggestionDetail() throws {
+        let json = #"[{"ref":"a","name":"Rice","brand":null,"quantity":1,"unit":"CUP","unitLabel":null,"kcal":205.4},{"ref":"off:b","name":"Oats","brand":"Oat House","quantity":null,"unit":null,"unitLabel":null,"kcal":null}]"#
+        let read = try JSONDecoder().decode([FoodSuggestion].self, from: Data(json.utf8))
+
+        #expect(read.map(\.detailText) == ["1 cup, 205 kcal", "Oat House"])
+        #expect(read.map(\.needsOpenFoodFactsCredit) == [false, true])
+    }
 }

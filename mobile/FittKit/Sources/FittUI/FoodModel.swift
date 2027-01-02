@@ -15,6 +15,17 @@ public struct FoodProblem: Equatable, Sendable {
     /// True for a no that is about the moment and not about what was sent: too many
     /// requests, or two changes that met. It tells nothing about an earlier try.
     var isForNow = false
+
+    /// All there is to say, in the order of the fields on a form.
+    var lines: [String] {
+        guard !fields.isEmpty else { return [message] }
+        let order = ["name", "brand", "servingLabel", "servingAmount"]
+            + Nutrient.allCases.flatMap { ["nutrients.\($0.rawValue)", $0.rawValue] }
+        return fields.sorted { one, other in
+            let places = (order.firstIndex(of: one.key) ?? order.count, order.firstIndex(of: other.key) ?? order.count)
+            return places.0 == places.1 ? one.key < other.key : places.0 < places.1
+        }.map(\.value)
+    }
 }
 
 /// What came of something the user asked for.
@@ -54,6 +65,10 @@ public final class FoodModel {
     /// Goes up with each change the server has stored, so a read that was sent
     /// before it can be told apart.
     @ObservationIgnored private var changes = 0
+    /// True while a form is open over the day. The day does not move on under it.
+    @ObservationIgnored public var isAdding = false {
+        didSet { if !isAdding { refreshToday() } }
+    }
     /// Entries that are deleted, or about to be. They stay here once they are gone,
     /// so a read that was sent before the delete cannot bring one back.
     private var deleted: Set<Int64> = []
@@ -114,6 +129,7 @@ public final class FoodModel {
         problem = nil
         deleteProblem = nil
         taps = FoodTaps()
+        isAdding = false
         today = CalendarDate(now())
         date = today
     }
@@ -150,7 +166,7 @@ public final class FoodModel {
     /// moves to the new day, and one that showed another day stays there.
     public func refreshToday() {
         let new = CalendarDate(now())
-        guard new != today else { return }
+        guard new != today, !isAdding else { return }
         if date == today {
             sendDelete()
             movedForward = new > date
