@@ -8,7 +8,7 @@ enum Theme {
     static let canvas = Color(hex: 0x0B0D10)
     /// A card: a row in a list or a form.
     static let card = Color(hex: 0x14171D)
-    /// A surface nested inside a card, such as a pill for one logged set.
+    /// A surface nested inside a card, such as a pill for how long a workout took.
     static let well = Color(hex: 0x1D212A)
 
     static let textPrimary = Color(hex: 0xF4F6F9)
@@ -29,10 +29,12 @@ enum Theme {
     /// The spring for every animated change: quick, and it settles without a bounce.
     static let spring = Animation.spring(response: 0.32, dampingFraction: 1)
 
-    /// A row, a tile, a button.
+    /// A tile inside a card.
     static let rowRadius: CGFloat = 14
-    /// A card that stands on the canvas by itself.
-    static let cardRadius: CGFloat = 20
+    /// A card that stands on the canvas by itself, and the main key of a screen.
+    /// No smaller than the corner a list cuts its sections with on iOS 26, or the
+    /// list would cut off their edge.
+    static let cardRadius: CGFloat = 26
 
     /// The steps every gap and inset is taken from.
     enum Space {
@@ -117,14 +119,14 @@ extension View {
     func canvas() -> some View {
         self
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.canvas.ignoresSafeArea())
+            .background(LitCanvas().ignoresSafeArea())
     }
 
     /// Swaps the system background of a scrolling container for the canvas.
     func themedScroll() -> some View {
         self
             .scrollContentBackground(.hidden)
-            .background(Theme.canvas.ignoresSafeArea())
+            .background(LitCanvas().ignoresSafeArea())
     }
 
     /// A button that is not the main action of its screen, such as Cancel. It
@@ -169,7 +171,7 @@ extension View {
         self
             .padding(Theme.Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
+            .background(RaisedSurface(shape: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)))
     }
 
     /// The headline of a card.
@@ -179,12 +181,13 @@ extension View {
             .foregroundStyle(Theme.textPrimary)
     }
 
-    /// A row drawn as its own tile on the nested surface.
+    /// A row drawn as its own tile, set into the surface around it.
     func tile() -> some View {
         self
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(Theme.well, in: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous))
+            .background(SunkenSurface(shape: RoundedRectangle(cornerRadius: Theme.rowRadius, style: .continuous)))
     }
 
     /// One row of a log, such as a set: a tile of its own, with no divider line.
@@ -195,7 +198,7 @@ extension View {
             .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
     }
 
-    /// Dark glass with a line of light on its top edge, for a bar that floats over content.
+    /// Dark glass with a line of light on its top edge, for a bar that spans the screen.
     func glassBar() -> some View {
         self
             .background(Theme.glass)

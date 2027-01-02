@@ -186,11 +186,9 @@ private struct StepperField: View {
     }
 }
 
-/// A round 44 point target on the nested surface, for a plus or a minus. It
+/// A round 44 point key, for a plus or a minus. It
 /// grows with the text up to 72 points, about a quarter of the row, and no more.
-private struct StepButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+struct StepButtonStyle: ButtonStyle {
     @ScaledMetric private var size: CGFloat = 44
 
     func makeBody(configuration: Configuration) -> some View {
@@ -200,11 +198,8 @@ private struct StepButtonStyle: ButtonStyle {
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .foregroundStyle(Theme.textPrimary)
             .frame(width: side, height: side)
-            .background(Theme.well, in: Circle())
             .contentShape(Circle())
-            .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1)
-            .animation(Theme.animation(Theme.quick, reduceMotion: reduceMotion), value: configuration.isPressed)
+            .modifier(KeySurface(shape: Circle(), tone: .dark, isPressed: configuration.isPressed))
     }
 }
 
