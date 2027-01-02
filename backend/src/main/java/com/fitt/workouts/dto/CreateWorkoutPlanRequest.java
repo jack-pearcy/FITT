@@ -1,5 +1,6 @@
 package com.fitt.workouts.dto;
 
+import com.fitt.shared.dto.SizeFirst;
 import com.fitt.workouts.domain.SplitType;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -25,7 +26,7 @@ public record CreateWorkoutPlanRequest(
         SplitType splitType,
 
         @NotEmpty(message = "At least one training day is required")
-        @Size(max = 14, message = "A plan can have at most 14 training days")
+        @Size(groups = SizeFirst.ListSize.class, max = 14, message = "A plan can have at most 14 training days")
         @Valid
         List<CreateWorkoutPlanDayRequest> days
 ) {}

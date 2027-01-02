@@ -1,5 +1,6 @@
 package com.fitt.workouts.dto;
 
+import com.fitt.shared.dto.SizeFirst;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -19,7 +20,7 @@ public record CreateWorkoutPlanDayRequest(
         @Size(max = 50, message = "Day label must be 50 characters or fewer")
         String dayLabel,
 
-        @Size(max = 50, message = "A day can have at most 50 exercises")
+        @Size(groups = SizeFirst.InnerListSize.class, max = 50, message = "A day can have at most 50 exercises")
         @Valid
         List<AddPlanDayExerciseRequest> exercises
 ) {}

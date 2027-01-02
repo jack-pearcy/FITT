@@ -15,6 +15,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 
+import java.util.Collections;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -98,6 +99,78 @@ class WorkoutPlanControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(PLAN_ID))
                 .andExpect(jsonPath("$.name").value("Upper Lower 4-day"));
+    }
+
+    @Test
+    void createPlan_tooManyDays_returnsOnlyThatMessage() throws Exception {
+        mockMvc.perform(post("/api/users/{userId}/workout-plans", USER_ID)
+                        .with(jwt().jwt(token -> token.claim("uid", USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(planWithDays(repeat("{}", 15))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.length()").value(1))
+                .andExpect(jsonPath("$.properties.errors.days").value("A plan can have at most 14 training days"));
+
+        verifyNoInteractions(workoutPlanService);
+    }
+
+    @Test
+    void updatePlan_tooManyDays_returnsOnlyThatMessage() throws Exception {
+        mockMvc.perform(put("/api/users/{userId}/workout-plans/{planId}", USER_ID, PLAN_ID)
+                        .with(jwt().jwt(token -> token.claim("uid", USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(planWithDays(repeat("{}", 15))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.length()").value(1))
+                .andExpect(jsonPath("$.properties.errors.days").value("A plan can have at most 14 training days"));
+
+        verifyNoInteractions(workoutPlanService);
+    }
+
+    @Test
+    void createPlan_tooManyExercisesInADay_returnsOnlyThatMessage() throws Exception {
+        mockMvc.perform(post("/api/users/{userId}/workout-plans", USER_ID)
+                        .with(jwt().jwt(token -> token.claim("uid", USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(planWithDays("{ \"exercises\": [" + repeat("{}", 51) + "] }")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.length()").value(1))
+                .andExpect(jsonPath("$.properties.errors['days[0].exercises']")
+                        .value("A day can have at most 50 exercises"));
+
+        verifyNoInteractions(workoutPlanService);
+    }
+
+    // Both lists are too long here. The days come first, and the exercises are left
+    // for the next try.
+    @Test
+    void createPlan_tooManyDaysAndExercises_returnsTheDaysMessage() throws Exception {
+        String day = "{ \"exercises\": [" + repeat("{}", 51) + "] }";
+
+        mockMvc.perform(post("/api/users/{userId}/workout-plans", USER_ID)
+                        .with(jwt().jwt(token -> token.claim("uid", USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(planWithDays(repeat(day, 15))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.length()").value(1))
+                .andExpect(jsonPath("$.properties.errors.days").value("A plan can have at most 14 training days"));
+    }
+
+    // Lists that fit are still checked field by field, at every level.
+    @Test
+    void createPlan_listsThatFit_returnsEveryFieldMessage() throws Exception {
+        mockMvc.perform(post("/api/users/{userId}/workout-plans", USER_ID)
+                        .with(jwt().jwt(token -> token.claim("uid", USER_ID)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{ \"days\": [{ \"exercises\": [{}] }] }"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.properties.errors.length()").value(8))
+                .andExpect(jsonPath("$.properties.errors.name").value("Plan name is required"))
+                .andExpect(jsonPath("$.properties.errors['days[0].dayLabel']").value("Day label is required"))
+                .andExpect(jsonPath("$.properties.errors['days[0].exercises[0].exerciseId']")
+                        .value("Exercise ID is required"));
+
+        verifyNoInteractions(workoutPlanService);
     }
 
     @Test
@@ -185,6 +258,16 @@ class WorkoutPlanControllerTest {
                 .andExpect(status().isForbidden());
 
         verifyNoInteractions(workoutPlanService);
+    }
+
+    private static String planWithDays(String days) {
+        return """
+            { "name": "Plan", "daysPerWeek": 3, "splitType": "PPL", "days": [%s] }
+            """.formatted(days);
+    }
+
+    private static String repeat(String item, int times) {
+        return String.join(",", Collections.nCopies(times, item));
     }
 
     private WorkoutPlanResponse samplePlan(String name, boolean active) {
