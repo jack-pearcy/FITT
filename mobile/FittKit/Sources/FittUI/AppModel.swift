@@ -103,6 +103,8 @@ public final class AppModel {
 
     /// What the user feels. The root view plays it.
     public let haptics: HapticEvents
+    /// The food diary. It has a model of its own and lives by this one's session.
+    public let food: FoodModel
 
     public var onboardingComplete: Bool? { onboarding?.onboardingComplete }
 
@@ -153,6 +155,11 @@ public final class AppModel {
         self.haptics = HapticEvents(deviceSettings: deviceSettings)
         self.now = now
         self.pause = pause
+        food = FoodModel(backend: backend, haptics: haptics, now: now, pause: pause)
+        food.sessionRefused = { [weak self] in
+            guard let self else { return }
+            show(.unauthorized, duringSignIn: false, session: sessionEpoch)
+        }
     }
 
     /// What to say when the Keychain cannot be read, as on a phone that has
@@ -182,6 +189,7 @@ public final class AppModel {
             endSession()
             return
         }
+        food.begin(userId: claims.userId)
         phase = .signedIn(userId: claims.userId)
         await loadOnboardingStatus(userId: claims.userId)
     }
@@ -392,6 +400,7 @@ public final class AppModel {
         isAskingCoach = false
         coachReviewProblem = nil
         coachProblem = nil
+        food.end()
         phase = .signedOut
         return forgotten
     }
@@ -1618,6 +1627,7 @@ public final class AppModel {
             sessionEpoch += 1
             // The session this call began is the one its work belongs to now.
             epoch = sessionEpoch
+            food.begin(userId: claims.userId)
             phase = .signedIn(userId: claims.userId)
             await loadOnboardingStatus(userId: claims.userId)
         } catch let error as BackendError {
