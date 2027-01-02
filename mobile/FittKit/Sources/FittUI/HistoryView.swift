@@ -16,86 +16,89 @@ private extension WorkoutSession {
     }
 }
 
-/// Finished workouts, newest first.
+/// Finished workouts, newest first. Opened from Plans.
 struct HistoryView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                if let history = model.history {
-                    if history.isEmpty {
-                        ContentUnavailableView(
-                            "No workouts yet",
-                            systemImage: "clock.arrow.circlepath",
-                            description: Text("A workout shows up here once you finish it.")
-                        )
-                    } else {
-                        List {
-                            Section {
-                                NavigationLink {
-                                    MuscleVolumeView()
-                                } label: {
-                                    Label("Weekly volume by muscle", systemImage: "chart.bar")
-                                        .foregroundStyle(Theme.textPrimary)
-                                        .frame(minHeight: 44)
-                                }
-                                .accessibilityHint("Sets for each muscle group, week by week")
-                                .accessibilityIdentifier("muscleVolume")
-                                .listRowBackground(Theme.card)
-                            }
-                            RecordsSection(records: ExerciseStats.records(history, limit: 3), units: model.units)
-                            ForEach(history) { session in
-                                NavigationLink {
-                                    SessionDetailView(session: session, planName: planName(for: session))
-                                } label: {
-                                    HStack(spacing: Theme.Space.m) {
-                                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                                            Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
-                                                .font(.headline)
-                                                .foregroundStyle(Theme.textPrimary)
-                                            Text([planName(for: session), session.contentText]
-                                                .compactMap { $0 }
-                                                .joined(separator: " · "))
-                                                .font(.footnote)
-                                                .foregroundStyle(Theme.textSecondary)
-                                        }
-                                        Spacer(minLength: 0)
-                                        if let durationText = session.durationText {
-                                            Text(durationText)
-                                                .font(.footnote.weight(.medium))
-                                                .metric()
-                                                .foregroundStyle(Theme.textSecondary)
-                                                .padding(.horizontal, Theme.Space.s)
-                                                .padding(.vertical, 3)
-                                                .background(Theme.well, in: Capsule())
-                                        }
-                                    }
-                                    .padding(.vertical, Theme.Space.xs)
-                                }
-                                .accessibilityIdentifier("session.\(session.id)")
-                                .listRowBackground(Theme.card)
-                            }
-                        }
-                        .themedScroll()
-                        // A finished workout slides in at the top, and a deleted one slides out.
-                        .motion(value: history)
-                        .refreshable { await load() }
-                    }
-                } else if model.isOffline {
-                    OfflineView { await load() }
-                } else if let message = model.errorMessage {
-                    LoadFailedView(message: message) { await load() }
+        ZStack {
+            if let history = model.history {
+                if history.isEmpty {
+                    ContentUnavailableView(
+                        "No workouts yet",
+                        systemImage: "clock.arrow.circlepath",
+                        description: Text("A workout shows up here once you finish it.")
+                    )
                 } else {
-                    SkeletonList()
+                    List {
+                        Section {
+                            NavigationLink {
+                                MuscleVolumeView()
+                            } label: {
+                                Label("Weekly volume by muscle", systemImage: "chart.bar")
+                                    .foregroundStyle(Theme.textPrimary)
+                                    .frame(minHeight: 44)
+                            }
+                            .accessibilityHint("Sets for each muscle group, week by week")
+                            .accessibilityIdentifier("muscleVolume")
+                            .listRowBackground(Theme.card)
+                        }
+                        RecordsSection(records: ExerciseStats.records(history, limit: 3), units: model.units)
+                        ForEach(history) { session in
+                            NavigationLink {
+                                SessionDetailView(session: session, planName: planName(for: session))
+                            } label: {
+                                HStack(spacing: Theme.Space.m) {
+                                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                                        Text(session.startedAt.formatted(date: .abbreviated, time: .shortened))
+                                            .font(.headline)
+                                            .foregroundStyle(Theme.textPrimary)
+                                        Text([planName(for: session), session.contentText]
+                                            .compactMap { $0 }
+                                            .joined(separator: " · "))
+                                            .font(.footnote)
+                                            .foregroundStyle(Theme.textSecondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                    if let durationText = session.durationText {
+                                        Text(durationText)
+                                            .font(.footnote.weight(.medium))
+                                            .metric()
+                                            .foregroundStyle(Theme.textSecondary)
+                                            .padding(.horizontal, Theme.Space.s)
+                                            .padding(.vertical, 3)
+                                            .background(Theme.well, in: Capsule())
+                                    }
+                                }
+                                .padding(.vertical, Theme.Space.xs)
+                            }
+                            .accessibilityIdentifier("session.\(session.id)")
+                            .listRowBackground(Theme.card)
+                        }
+                    }
+                    .themedScroll()
+                    // A finished workout slides in at the top, and a deleted one slides out.
+                    .motion(value: history)
+                    .refreshable { await load() }
                 }
+            } else if model.isOffline {
+                OfflineView { await load() }
+            } else if let message = model.errorMessage {
+                LoadFailedView(message: message) { await load() }
+            } else {
+                SkeletonList()
             }
-            .motion(value: model.history == nil)
-            .movesMessages()
-            .canvas()
-            .navigationTitle("History")
         }
+        .motion(value: model.history == nil)
+        .movesMessages()
+        .canvas()
+        .navigationTitle("History")
         .task { await load() }
+        // A message from here must not show under a plan. Only while signed in:
+        // the one that says a session ended is for the sign-in screen.
+        .onDisappear {
+            if case .signedIn = model.phase { model.clearErrors() }
+        }
     }
 
     /// Plans are read too, for their names. A session only stores the plan's id.

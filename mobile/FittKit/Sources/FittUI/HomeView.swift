@@ -11,8 +11,6 @@ struct HomeView: View {
                 .tabItem { Label("Plans", systemImage: "list.bullet.clipboard") }
             WeightView()
                 .tabItem { Label("Weight", systemImage: "scalemass") }
-            HistoryView()
-                .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
             AccountView()
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
         }
@@ -320,7 +318,40 @@ struct TodayView: View {
     }
 }
 
-/// The user's plans. The active one is marked; any plan opens to its days.
+/// Where Plans can lead besides a plan, which is pushed by its id.
+private enum PlansRoute: Hashable {
+    case history
+}
+
+private struct PlanRow: View {
+    let plan: WorkoutPlan
+
+    var body: some View {
+        NavigationLink(value: plan.id) {
+            HStack(spacing: Theme.Space.m) {
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Text(plan.name)
+                        .font(.headline)
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("\(plan.splitType.label), \(plan.daysPerWeek) days a week")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer(minLength: 0)
+                if plan.active {
+                    ActiveBadge()
+                        .entrance()
+                }
+            }
+            .padding(.vertical, Theme.Space.xs)
+        }
+        .accessibilityIdentifier("plan.\(plan.id)")
+        .listRowBackground(Theme.card)
+    }
+}
+
+/// The user's plans, with the finished workouts above them. The active plan is
+/// marked; any plan opens to its days.
 struct PlansView: View {
     @Environment(AppModel.self) private var model
     @State private var isCreating = false
@@ -329,46 +360,35 @@ struct PlansView: View {
         NavigationStack {
             ZStack {
                 if let plans = model.plans {
-                    if plans.isEmpty {
-                        ContentUnavailableView {
-                            Label("No plans yet", systemImage: "list.bullet.clipboard")
-                        } description: {
-                            Text("A plan is the list of training days you rotate through.")
-                        } actions: {
-                            Button("Create a Plan") { isCreating = true }
-                                .accessibilityIdentifier("createFirstPlan")
-                        }
-                    } else {
-                        List(plans) { plan in
-                            NavigationLink(value: plan.id) {
-                                HStack(spacing: Theme.Space.m) {
-                                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                                        Text(plan.name)
-                                            .font(.headline)
-                                            .foregroundStyle(Theme.textPrimary)
-                                        Text("\(plan.splitType.label), \(plan.daysPerWeek) days a week")
-                                            .font(.footnote)
-                                            .foregroundStyle(Theme.textSecondary)
-                                    }
-                                    Spacer(minLength: 0)
-                                    if plan.active {
-                                        ActiveBadge()
-                                            .entrance()
-                                    }
+                    List {
+                        historySection
+                        if plans.isEmpty {
+                            Section {
+                                ContentUnavailableView {
+                                    Label("No plans yet", systemImage: "list.bullet.clipboard")
+                                } description: {
+                                    Text("A plan is the list of training days you rotate through.")
+                                } actions: {
+                                    Button("Create a Plan") { isCreating = true }
+                                        .accessibilityIdentifier("createFirstPlan")
                                 }
-                                .padding(.vertical, Theme.Space.xs)
+                                .bareRow(shadow: false)
                             }
-                            .accessibilityIdentifier("plan.\(plan.id)")
-                            .listRowBackground(Theme.card)
+                        } else {
+                            LabeledSection("My plans") {
+                                ForEach(plans) { plan in
+                                    PlanRow(plan: plan)
+                                }
+                            }
                         }
-                        .themedScroll()
-                        // A new plan slides in, a deleted one slides out, and the
-                        // Active badge settles on the plan that now has it.
-                        .motion(value: plans)
-                        .refreshable { await model.loadPlans() }
                     }
+                    .themedScroll()
+                    // A new plan slides in, a deleted one slides out, and the
+                    // Active badge settles on the plan that now has it.
+                    .motion(value: plans)
+                    .refreshable { await load() }
                 } else if let message = model.errorMessage {
-                    LoadFailedView(message: message) { await model.loadPlans() }
+                    LoadFailedView(message: message) { await load() }
                 } else {
                     SkeletonList()
                 }
@@ -399,8 +419,49 @@ struct PlansView: View {
             .navigationDestination(for: Int64.self) { planId in
                 PlanDetailView(planId: planId)
             }
+            .navigationDestination(for: PlansRoute.self) { route in
+                switch route {
+                case .history: HistoryView()
+                }
+            }
         }
-        .task { await model.loadPlans() }
+        .task { await load() }
+    }
+
+    /// The workouts are read for the History row, beside the plans and without a
+    /// message, since the plans are what this screen cannot do without.
+    private func load() async {
+        async let history: Void = model.loadHistoryForWorkout()
+        await model.loadPlans()
+        await history
+    }
+
+    private var historySection: some View {
+        Section {
+            NavigationLink(value: PlansRoute.history) {
+                HStack(spacing: Theme.Space.m) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(Theme.textPrimary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Text("History")
+                            .font(.headline)
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(lastWorkout)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                .padding(.vertical, Theme.Space.xs)
+            }
+            .accessibilityIdentifier("history")
+            .listRowBackground(Theme.card)
+        }
+    }
+
+    private var lastWorkout: String {
+        guard let history = model.history else { return "Your finished workouts" }
+        return SessionHistory.lastText(history, plans: model.plans, today: CalendarDate(Date())) ?? "No workouts yet"
     }
 
     private static var libraryPlacement: ToolbarItemPlacement {

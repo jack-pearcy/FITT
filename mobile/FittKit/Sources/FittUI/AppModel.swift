@@ -1013,7 +1013,7 @@ public final class AppModel {
     }
 
     /// Reads the finished workouts for the workout screen, which fills sets and
-    /// shows last time from them. Only when they are not loaded yet, and only
+    /// shows last time from them, and for the History row in Plans. Only when they are not loaded yet, and only
     /// one read at a time. History is help here, not a step of the workout: a
     /// failure leaves it unloaded with no message, nothing waits on it, and the
     /// workout in progress is left as it is so a set saved meanwhile is kept.

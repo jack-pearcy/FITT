@@ -121,6 +121,19 @@ public enum SessionHistory {
             .filter(\.isFinished)
             .sorted { ($0.startedAt, $0.id) > ($1.startedAt, $1.id) }
     }
+
+    /// "Last workout: Push Pull Legs, yesterday", for a list that is newest first.
+    /// A workout with no plan, or one whose plan is gone, says only when. Nil with
+    /// no workout.
+    public static func lastText(_ history: [WorkoutSession], plans: [WorkoutPlan]?, today: CalendarDate) -> String? {
+        guard let last = history.first else { return nil }
+        let day = CalendarDate(last.startedAt)
+        let when = day.relativeText(to: today)
+        let plan = plans?.first { $0.id == last.planId }?.name
+        // "Yesterday" goes on in the middle of the sentence, a date keeps its capital.
+        let isWord = day >= today.adding(days: -1) && day <= today.adding(days: 1)
+        return "Last workout: " + [plan, isWord ? when.lowercased() : when].compactMap { $0 }.joined(separator: ", ")
+    }
 }
 
 /// The body of `POST /api/users/{id}/workout-sessions`.
