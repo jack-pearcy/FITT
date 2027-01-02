@@ -1,14 +1,16 @@
 import FittCore
 import SwiftUI
 
-private extension WorkoutSession {
+extension WorkoutSession {
     /// "45 min" or "1 hr, 5 min". Nil for a session with no usable length.
-    var durationText: String? {
-        guard let duration else { return nil }
-        return Duration.seconds(duration.rounded())
-            .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
-    }
+    var durationText: String? { duration.map(Self.durationText) }
 
+    static func durationText(_ duration: TimeInterval) -> String {
+        Duration.seconds(duration.rounded()).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+    }
+}
+
+private extension WorkoutSession {
     /// "3 exercises, 9 sets"
     var contentText: String {
         let exercises = exerciseEntries.count
